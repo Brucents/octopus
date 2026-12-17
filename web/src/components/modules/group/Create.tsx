@@ -20,14 +20,9 @@ export function CreateDialogContent() {
                     submittingText={t('create.submitting')}
                     isSubmitting={createGroup.isPending}
                     onCancel={() => setIsOpen(false)}
-                    onSubmit={({ name, mode, relay_config, members }) => {
+                    onSubmit={(config) => {
                         createGroup.mutate(
-                            {
-                                name,
-                                mode,
-                                relay_config,
-                                items: members.map((member) => ({ channel_grant_id: member.channel_grant_id })),
-                            },
+                            config,
                             {
                                 onSuccess: () => setIsOpen(false),
                                 onError: (error) => toast.error(t('toast.createFailed'), { description: error.message }),

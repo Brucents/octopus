@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useState, type FormEvent } from 'react';
-import { Check, ChevronDownIcon, HelpCircle, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { Check, ChevronDownIcon, HelpCircle, Plus, Search, Trash2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import * as AccordionPrimitive from '@radix-ui/react-accordion';
 import { Protocol, useChannelGrantList } from '@/api/channel';
+import { type GroupCreateRequest, type GroupMatchRule, type GroupMode, type GroupRelayConfig, useGroupGrantMatches } from '@/api/group';
 import { Button } from '@/components/ui/button';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem } from '@/components/ui/accordion';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -12,17 +13,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { getModelIcon } from '@/lib/model-icons';
-import type { GroupMode, GroupRelayConfig } from '@/api/group';
 import type { SelectedMember } from './ItemList';
 import { MemberList } from './ItemList';
-import { matchesGroupName, memberKey, normalizeKey } from './utils';
+import { MatchRules, MatchPreview } from './MatchRules';
+import { blankRule, memberInput, missingScope, previewMembers } from './utils';
 
-export type GroupEditorValues = {
-    name: string;
-    mode: GroupMode;
-    relay_config: GroupRelayConfig;
-    members: SelectedMember[];
-};
+const emptyRules = [blankRule()];
 
 // defaultRelayConfig 提供创建分组时的前端初始配置。
 const defaultRelayConfig: GroupRelayConfig = {
@@ -58,21 +54,16 @@ function FieldHelp({ text }: { text: string }) {
 
 function ModelPickerSection({
     grantMembers,
-    selectedMembers,
+    selectedKeys,
     onAdd,
-    onAutoAdd,
-    autoAddDisabled,
 }: {
     grantMembers: SelectedMember[];
-    selectedMembers: SelectedMember[];
+    selectedKeys: Set<string>;
     onAdd: (channel: SelectedMember) => void;
-    onAutoAdd: () => void;
-    autoAddDisabled: boolean;
 }) {
     const t = useTranslations('group');
     const [searchKeyword, setSearchKeyword] = useState('');
 
-    const selectedKeys = useMemo(() => new Set(selectedMembers.map(memberKey)), [selectedMembers]);
     const normalizedSearch = searchKeyword.trim().toLowerCase();
 
     // 候选按渠道 -> 模型 -> 凭据三级组织: 一个模型可有多份凭据, 各自是独立授权, 需再展开一级才能分别选取。
@@ -117,12 +108,12 @@ function ModelPickerSection({
 
     return (
         <div className="rounded-xl border border-border/50 bg-muted/30 flex flex-col min-h-0">
-            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-2 border-b border-border/30 bg-muted/50">
-                <span className="min-w-0 justify-self-start text-sm font-medium text-foreground">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/30 bg-muted/50">
+                <span className="text-sm font-medium text-foreground">
                     {t('form.addItem')}
                 </span>
 
-                <div className="relative justify-self-center w-30">
+                <div className="relative justify-self-center w-full max-w-30">
                     <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
                         value={searchKeyword}
@@ -131,21 +122,6 @@ function ModelPickerSection({
                         aria-label="search"
                     />
                 </div>
-
-                <button
-                    type="button"
-                    onClick={onAutoAdd}
-                    className={cn(
-                        'justify-self-end shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors',
-                        autoAddDisabled
-                            ? 'text-muted-foreground/50 cursor-not-allowed'
-                            : 'hover:bg-muted text-muted-foreground hover:text-foreground'
-                    )}
-                    disabled={autoAddDisabled}
-                >
-                    <Sparkles className="size-3.5" />
-                    <span>{t('form.autoAdd')}</span>
-                </button>
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto p-2">
@@ -155,7 +131,7 @@ function ModelPickerSection({
                         const grants = channel.models.flatMap((model) => model.grants);
                         const total = grants.length;
                         const selectedCount = grants.reduce(
-                            (acc, m) => acc + (selectedKeys.has(memberKey(m)) ? 1 : 0),
+                            (acc, m) => acc + (selectedKeys.has(m.id) ? 1 : 0),
                             0
                         );
                         const available = total - selectedCount;
@@ -176,7 +152,7 @@ function ModelPickerSection({
                                         {channel.models.map((model) => {
                                             const { Icon, className: iconClassName } = getModelIcon(model.name);
                                             const modelSelected = model.grants.reduce(
-                                                (acc, m) => acc + (selectedKeys.has(memberKey(m)) ? 1 : 0),
+                                                (acc, m) => acc + (selectedKeys.has(m.id) ? 1 : 0),
                                                 0
                                             );
                                             return (
@@ -194,10 +170,10 @@ function ModelPickerSection({
 
                                                     <div className="flex flex-col border-t border-border/50">
                                                         {model.grants.map((m) => {
-                                                            const isSelected = selectedKeys.has(memberKey(m));
+                                                            const isSelected = selectedKeys.has(m.id);
                                                             return (
                                                                 <button
-                                                                    key={memberKey(m)}
+                                                                    key={m.id}
                                                                     type="button"
                                                                     onClick={() => !isSelected && onAdd(m)}
                                                                     disabled={isSelected}
@@ -306,104 +282,120 @@ export function GroupEditor({
     onSubmit,
     onCancel,
 }: {
-    initial?: {
-        name?: string;
-        mode?: GroupMode;
-        relay_config?: Partial<GroupRelayConfig>;
-        members?: SelectedMember[];
-    };
+    initial?: Omit<GroupCreateRequest, 'items'> & { members: SelectedMember[] };
     submitText: string;
     submittingText: string;
     isSubmitting: boolean;
-    onSubmit: (values: GroupEditorValues) => void;
+    onSubmit: (values: GroupCreateRequest, membersEdited: boolean) => void;
     onCancel?: () => void;
 }) {
     const t = useTranslations('group');
-    const { data: grantCandidates = [] } = useChannelGrantList();
-    const grantMembers = useMemo<SelectedMember[]>(() => grantCandidates.map((grant) => ({
+    const grants = useChannelGrantList();
+    const grantMembers = useMemo<SelectedMember[]>(() => (grants.data ?? []).map((grant) => ({
         id: String(grant.id),
         channel_grant_id: grant.id,
+        automatic: false,
         name: grant.model_name,
         enabled: grant.available,
         channel_id: grant.channel_id,
         channel_name: grant.channel_name,
         key_name: grant.key_name,
         protocols: grant.protocols,
-    })), [grantCandidates]);
+    })), [grants.data]);
+    const grantsById = useMemo(() => new Map(grantMembers.map((member) => [member.channel_grant_id, member])), [grantMembers]);
 
-    const [groupName, setGroupName] = useState(initial?.name ?? '');
-    const [mode, setMode] = useState<GroupMode>(initial?.mode ?? 'manual');
-    const [relayConfig, setRelayConfig] = useState<GroupRelayConfig>(() => ({
-        ...defaultRelayConfig,
-        ...initial?.relay_config,
-    }));
-    const [selectedMembers, setSelectedMembers] = useState<SelectedMember[]>(initial?.members ?? []);
+    // 只在本地记录编辑过的字段，未编辑的规则和排除项继续跟随其他会话的变更。
+    const [editedName, setGroupName] = useState<string>();
+    const [editedMode, setMode] = useState<GroupMode>();
+    const [editedRelay, setRelayConfig] = useState<Partial<GroupRelayConfig>>({});
+    const [editedRules, setDraftRules] = useState<GroupMatchRule[]>();
+    const [exclusionChanges, setExclusionChanges] = useState(new Map<number, boolean>());
+    const [editedMembers, setEditedMembers] = useState<SelectedMember[]>();
     const [removingIds, setRemovingIds] = useState<Set<string>>(new Set());
 
-    const groupKey = normalizeKey(groupName);
-
-    const matchedModelChannels = useMemo(() => {
-        if (!groupKey) return [];
-        return grantMembers.filter((mc) => matchesGroupName(mc.name, groupKey));
-    }, [groupKey, grantMembers]);
-
-    const handleAddMember = useCallback((channel: SelectedMember) => {
-        const key = memberKey(channel);
-        setSelectedMembers((prev) => {
-            if (prev.some((m) => m.id === key)) return prev;
-            return [...prev, { ...channel, id: key }];
-        });
-    }, []);
-
-    const autoAddDisabled = useMemo(() => {
-        if (!groupKey || matchedModelChannels.length === 0) return true;
-        const existing = new Set(selectedMembers.map((m) => m.id));
-        return matchedModelChannels.every((mc) => existing.has(memberKey(mc)));
-    }, [groupKey, matchedModelChannels, selectedMembers]);
-
-    const handleAutoAdd = useCallback(() => {
-        if (matchedModelChannels.length === 0) return;
-        setSelectedMembers((prev) => {
-            const existing = new Set(prev.map((m) => m.id));
-            const toAdd = matchedModelChannels
-                .filter((mc) => !existing.has(memberKey(mc)))
-                .map((mc) => ({ ...mc, id: memberKey(mc) }));
-            return toAdd.length ? [...prev, ...toAdd] : prev;
-        });
-    }, [matchedModelChannels]);
-
-    const handleRemoveMember = useCallback((id: string) => {
-        setRemovingIds((prev) => new Set(prev).add(id));
-        setTimeout(() => {
-            setSelectedMembers((prev) => prev.filter((m) => m.id !== id));
-            setRemovingIds((prev) => { const n = new Set(prev); n.delete(id); return n; });
-        }, 200);
-    }, []);
-
-    const handleClearMembers = useCallback(() => {
-        setSelectedMembers([]);
-        setRemovingIds(new Set());
-    }, []);
-
-    const isValid = groupKey.length > 0 && selectedMembers.length > 0;
-
-    const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        if (!isValid) return;
-        onSubmit({
-            name: groupName,
-            mode,
-            relay_config: relayConfig,
-            members: selectedMembers,
+    const groupName = editedName ?? initial?.name ?? '';
+    const mode = editedMode ?? initial?.mode ?? 'manual';
+    const relayConfig = { ...(initial?.relay_config ?? defaultRelayConfig), ...editedRelay };
+    const draftRules = editedRules ?? (initial?.match_rules.length ? initial.match_rules : emptyRules);
+    const excluded = new Set(initial?.excluded_grant_ids);
+    for (const [id, exclude] of exclusionChanges) {
+        if (exclude) excluded.add(id);
+        else excluded.delete(id);
+    }
+    const excludedIds = [...excluded];
+    const changeExclusions = (ids: Iterable<number>, exclude: boolean) => {
+        setExclusionChanges((prev) => {
+            const next = new Map(prev);
+            for (const id of ids) next.set(id, exclude);
+            return next;
         });
     };
 
+    const rules = useMemo(() => draftRules
+        .filter((rule) => rule.match_regex.trim())
+        .map((rule) => ({ ...rule, match_regex: rule.match_regex.trim() })), [draftRules]);
+    const scopeMissing = rules.some(missingScope);
+    const matches = useGroupGrantMatches(rules, !scopeMissing);
+    const matchedIds = useMemo(() => new Set(matches.data?.grant_ids), [matches.data]);
+    const matching = rules.length > 0 && !scopeMissing && (matches.isPending || matches.isFetching || grants.isFetching);
+    const previewReady = rules.length === 0 || (!scopeMissing && matches.isSuccess && grants.isSuccess && !matching);
+    // 规则预览不改写手动编辑的顺序，来回修改正则也不会丢掉原来的位置。
+    const baseMembers = editedMembers ?? initial?.members ?? [];
+    const selectedMembers = previewReady
+        ? previewMembers(baseMembers, grants.isSuccess ? grantsById : undefined, matchedIds, excludedIds)
+        : baseMembers;
+    const selectedKeys = new Set(selectedMembers.map((member) => member.id));
+
+    const handleAddMember = (member: SelectedMember) => {
+        setEditedMembers([...selectedMembers, member]);
+        changeExclusions([member.channel_grant_id], false);
+    };
+
+    const handleRemoveMember = (id: string) => {
+        const grantId = Number(id);
+        const member = selectedMembers.find((current) => current.id === id);
+        if (!member || removingIds.has(id)) return;
+        setRemovingIds((prev) => new Set(prev).add(id));
+        setTimeout(() => {
+            // 自动项单靠排除列表移除，同一次编辑内恢复后还能回到原来的位置。
+            if (!member.automatic) {
+                setEditedMembers((prev) => (prev ?? baseMembers).filter((current) => current.id !== id));
+            }
+            if (matchedIds.has(grantId)) changeExclusions([grantId], true);
+            setRemovingIds((prev) => {
+                const next = new Set(prev);
+                next.delete(id);
+                return next;
+            });
+        }, 200);
+    };
+
+    const handleClearMembers = () => {
+        setEditedMembers([]);
+        changeExclusions(matchedIds, true);
+    };
+
+    const isValid = groupName.trim() !== '' && (initial !== undefined || selectedMembers.length > 0 || rules.length > 0)
+        && previewReady && !removingIds.size;
+
+    const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!isValid || isSubmitting) return;
+        onSubmit({
+            name: groupName,
+            match_rules: rules,
+            excluded_grant_ids: rules.length ? excludedIds : [],
+            mode,
+            relay_config: relayConfig,
+            items: selectedMembers.map(memberInput),
+        }, editedMembers !== undefined);
+    };
 
     return (
         <form onSubmit={handleSubmit} className="flex flex-col h-full min-h-0 ">
             <div className="flex-1 min-h-0 overflow-hidden px-1">
                 <FieldGroup className="gap-4 flex flex-col min-h-0 h-full">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-2 gap-4">
                         <Field>
                             <FieldLabel htmlFor="group-name">{t('form.name')}</FieldLabel>
                             <Input
@@ -434,26 +426,55 @@ export function GroupEditor({
                     </div>
 
                     <Tabs defaultValue="members" className="flex flex-1 min-h-0">
-                        <TabsList className="grid w-full shrink-0 grid-cols-2">
+                        <TabsList className="grid w-full shrink-0 grid-cols-3 max-sm:[&>button]:px-1 max-sm:[&>button]:text-xs">
                             <TabsTrigger value="members">{t('form.members')}</TabsTrigger>
+                            <TabsTrigger value="match" className={cn(!previewReady && !matching && 'text-destructive')}>
+                                {t('form.autoMatch')}
+                            </TabsTrigger>
                             <TabsTrigger value="relay">{t('form.relay')}</TabsTrigger>
                         </TabsList>
+                        {grants.isError && (
+                            <FieldError className="text-xs">
+                                <button type="button" className="underline" onClick={() => grants.refetch()}>
+                                    {t('form.grantsRetry')}
+                                </button>
+                            </FieldError>
+                        )}
 
                         <TabsContent value="members" className="min-h-0 overflow-hidden">
-                            <div className="grid h-full min-h-0 grid-cols-1 gap-4 md:grid-cols-2">
+                            <div inert={!previewReady} className="grid h-full min-h-0 grid-cols-1 grid-rows-2 gap-3 md:grid-cols-2 md:grid-rows-1 md:gap-4 inert:opacity-60">
                                 <ModelPickerSection
                                     grantMembers={grantMembers}
-                                    selectedMembers={selectedMembers}
+                                    selectedKeys={selectedKeys}
                                     onAdd={handleAddMember}
-                                    onAutoAdd={handleAutoAdd}
-                                    autoAddDisabled={autoAddDisabled}
                                 />
                                 <SortSection
                                     members={selectedMembers}
-                                    onReorder={setSelectedMembers}
+                                    onReorder={setEditedMembers}
                                     onRemove={handleRemoveMember}
                                     removingIds={removingIds}
                                     onClear={handleClearMembers}
+                                />
+                            </div>
+                        </TabsContent>
+
+                        <TabsContent value="match" className="min-h-0 overflow-y-auto md:overflow-hidden">
+                            <div className="grid grid-cols-1 gap-3 md:h-full md:grid-cols-2 md:grid-rows-1 md:gap-4">
+                                <MatchRules
+                                    rules={draftRules}
+                                    onChange={setDraftRules}
+                                    counts={previewReady ? matches.data?.counts : undefined}
+                                    error={matches.error}
+                                    onRetry={() => matches.refetch()}
+                                />
+                                <MatchPreview
+                                    members={selectedMembers}
+                                    original={initial?.members ?? []}
+                                    excludedIds={excludedIds}
+                                    grants={grantsById}
+                                    onRestore={(id) => changeExclusions([id], false)}
+                                    matching={matching}
+                                    ready={previewReady}
                                 />
                             </div>
                         </TabsContent>

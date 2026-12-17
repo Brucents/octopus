@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/bestruirui/octopus/internal/db"
 	"github.com/bestruirui/octopus/internal/model"
@@ -14,6 +15,8 @@ import (
 )
 
 var (
+	// 渠道和分组共享成员表，串行处理配置写入及提交后的缓存发布，避免相互覆盖。
+	groupWriteMu   sync.Mutex
 	groupCache     = cache.New[int, model.Group](16) // 按主键保存完整分组配置。
 	groupNameIndex = cache.New[string, int](16)      // 客户端模型名对应的分组主键。
 )
@@ -64,32 +67,40 @@ func GroupGetByName(name string) (model.Group, error) {
 	if !ok {
 		return model.Group{}, fmt.Errorf("group not found")
 	}
+	// 转发只使用已同步的成员，避免每次请求复制规则中的渠道与 Key 列表。
+	group.MatchRules = nil
+	group.ExcludedGrantIDs = nil
 	group = groupSnapshot(group)
 	group.Items = slices.DeleteFunc(group.Items, func(item model.GroupItem) bool { return !item.Available })
 	return group, nil
 }
 
-// GroupCreate 创建分组及其成员并刷新缓存, 返回创建后的分组。
-// 成员的提交顺序即优先级顺序。
+// GroupCreate 合并手动成员和保存时仍匹配的授权，再一起落库。
 func GroupCreate(req *model.GroupCreateRequest, ctx context.Context) (*model.Group, error) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		return nil, fmt.Errorf("group name is required")
 	}
 	group := model.Group{
-		Name:        name,
-		Mode:        req.Mode,
-		RelayConfig: req.RelayConfig,
-		Items:       make([]model.GroupItem, len(req.Items)),
+		Name:             name,
+		MatchRules:       groupMatchRules(req.MatchRules, req.MatchRegex),
+		ExcludedGrantIDs: req.ExcludedGrantIDs,
+		Mode:             req.Mode,
+		RelayConfig:      req.RelayConfig,
 	}
 	if group.Mode == "" {
 		group.Mode = model.GroupModeManual
 	}
 	model.NormalizeGroupRelayConfig(&group.RelayConfig)
-	for i, item := range req.Items {
-		group.Items[i] = model.GroupItem{ChannelGrantID: item.ChannelGrantID, Priority: i + 1}
-	}
-	if err := db.GetDB().WithContext(ctx).Create(&group).Error; err != nil {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
+	err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := resolveGroupMembers(tx, &group, &req.Items, false, nil); err != nil {
+			return err
+		}
+		return tx.Session(&gorm.Session{CreateBatchSize: batchSize}).Create(&group).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 	groupCache.Set(group.ID, group)
@@ -98,123 +109,137 @@ func GroupCreate(req *model.GroupCreateRequest, ctx context.Context) (*model.Gro
 	return &snapshot, nil
 }
 
-// GroupUpdate 更新分组配置, 成员和当前成员，并返回刷新后的分组。
+// GroupUpdate 规则、成员和当前选择在同一事务中更新。
 func GroupUpdate(id int, req *model.GroupUpdateRequest, ctx context.Context) (*model.Group, error) {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	oldGroup, ok := groupCache.Get(id)
 	if !ok {
 		return nil, fmt.Errorf("group not found")
 	}
-	oldName := oldGroup.Name
-
-	var selectFields []string
-	updates := model.Group{ID: id}
+	group := oldGroup
+	var fields []string
 	if req.Name != nil {
-		name := strings.TrimSpace(*req.Name)
-		if name == "" {
+		group.Name = strings.TrimSpace(*req.Name)
+		if group.Name == "" {
 			return nil, fmt.Errorf("group name is required")
 		}
-		selectFields = append(selectFields, "name")
-		updates.Name = name
+		fields = append(fields, "name")
 	}
 	if req.Mode != nil {
-		selectFields = append(selectFields, "mode")
-		updates.Mode = *req.Mode
+		group.Mode = *req.Mode
+		fields = append(fields, "mode")
 	}
 	if req.RelayConfig != nil {
-		config := *req.RelayConfig
-		model.NormalizeGroupRelayConfig(&config)
-		selectFields = append(selectFields, "relay_config")
-		updates.RelayConfig = config
+		group.RelayConfig = *req.RelayConfig
+		model.NormalizeGroupRelayConfig(&group.RelayConfig)
+		fields = append(fields, "relay_config")
 	}
-
-	var group model.Group
-	err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if len(selectFields) > 0 {
-			if err := tx.Model(&model.Group{}).Where("id = ?", id).Select(selectFields).Updates(&updates).Error; err != nil {
-				return fmt.Errorf("failed to update group: %w", err)
+	if req.MatchRules != nil {
+		group.MatchRules = groupMatchRules(*req.MatchRules, "")
+	} else if req.MatchRegex != nil {
+		group.MatchRules = groupMatchRules(nil, *req.MatchRegex)
+	}
+	if req.ExcludedGrantIDs != nil {
+		group.ExcludedGrantIDs = *req.ExcludedGrantIDs
+	}
+	rulesChanged := req.MatchRules != nil || req.MatchRegex != nil
+	if rulesChanged {
+		fields = append(fields, "match_rules")
+	}
+	// 卡片只提交要移除的成员 ID。按锁内的最新成员计算差集，删除重试也不会影响后来重新加入的同名成员。
+	requested := req.Items
+	if req.RemoveItemID != nil {
+		if requested != nil || req.ExcludedGrantIDs != nil {
+			return nil, fmt.Errorf("remove_item_id cannot be combined with items or excluded_grant_ids")
+		}
+		kept := make([]model.GroupItemInput, 0, len(group.Items))
+		for _, item := range group.Items {
+			if item.ID != *req.RemoveItemID {
+				kept = append(kept, model.GroupItemInput{ChannelGrantID: item.ChannelGrantID})
 			}
 		}
-		if req.Items != nil {
-			if err := syncGroupItems(tx, id, *req.Items); err != nil {
+		requested = &kept
+	}
+	err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if rulesChanged || requested != nil || req.ExcludedGrantIDs != nil {
+			if err := resolveGroupMembers(tx, &group, requested, req.ExcludedGrantIDs == nil, nil); err != nil {
 				return err
 			}
+			if err := syncGroupItems(tx, &group, oldGroup.Items); err != nil {
+				return err
+			}
+			if !slices.Equal(group.ExcludedGrantIDs, oldGroup.ExcludedGrantIDs) {
+				fields = append(fields, "excluded_grant_ids")
+			}
 		}
-		if err := tx.Preload("Items").First(&group, id).Error; err != nil {
-			return fmt.Errorf("failed to load updated group: %w", err)
-		}
-		// 当前成员在成员集合定稿后才写入: syncGroupItems 会清空指向已删除成员的当前成员,
-		// 先写会被它覆盖; 归属校验同样只对最终集合成立。
+		// 先确定最终成员，才能检验手动指定的当前成员。
 		if req.ActiveItemID != nil {
 			if *req.ActiveItemID != 0 && !slices.ContainsFunc(group.Items, func(item model.GroupItem) bool { return item.ID == *req.ActiveItemID }) {
 				return fmt.Errorf("group item not found")
 			}
-			if err := tx.Model(&model.Group{}).Where("id = ?", id).Update("active_item_id", *req.ActiveItemID).Error; err != nil {
-				return fmt.Errorf("failed to update active item: %w", err)
-			}
 			group.ActiveItemID = *req.ActiveItemID
+		}
+		if group.ActiveItemID != oldGroup.ActiveItemID {
+			fields = append(fields, "active_item_id")
+		}
+		if len(fields) > 0 {
+			if err := tx.Model(&model.Group{}).Where("id = ?", id).Select(fields).Updates(&group).Error; err != nil {
+				return fmt.Errorf("failed to update group: %w", err)
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	sortGroupItems(group.Items)
 	groupCache.Set(group.ID, group)
 	groupNameIndex.Set(group.Name, group.ID)
-	if oldName != group.Name {
-		groupNameIndex.Del(oldName)
+	if oldGroup.Name != group.Name {
+		groupNameIndex.Del(oldGroup.Name)
 	}
 	snapshot := groupSnapshot(group)
 	return &snapshot, nil
 }
 
-// syncGroupItems 按提交的成员集合新增, 重排与删除分组成员。
-// 成员在分组内按渠道授权唯一, 该授权作为匹配依据, 由此已有成员保留其主键:
-// 主键被分组的当前成员和 Relay 的路由状态引用, 换主键会让人工选择与冷却记录失效。
-// 优先级一律按提交顺序重写, 前端只需提交当前排列, 无需自行算出哪些成员的顺序发生了变化。
-func syncGroupItems(tx *gorm.DB, groupID int, requested []model.GroupItemInput) error {
-	var existing []model.GroupItem
-	if err := tx.Where("group_id = ?", groupID).Find(&existing).Error; err != nil {
-		return fmt.Errorf("failed to load group items: %w", err)
+// 按授权主键保留已有成员的 ID，重排或切换来源时不会重置路由状态。
+func syncGroupItems(tx *gorm.DB, group *model.Group, previous []model.GroupItem) error {
+	existing := make(map[int]model.GroupItem, len(previous))
+	for _, item := range previous {
+		existing[item.ChannelGrantID] = item
 	}
-	existingByGrant := make(map[int]model.GroupItem, len(existing))
-	for _, item := range existing {
-		existingByGrant[item.ChannelGrantID] = item
-	}
-
-	for priority, requestedItem := range requested {
-		current, ok := existingByGrant[requestedItem.ChannelGrantID]
+	var added []*model.GroupItem
+	for i := range group.Items {
+		item := &group.Items[i]
+		current, ok := existing[item.ChannelGrantID]
 		if !ok {
-			newItem := model.GroupItem{GroupID: groupID, ChannelGrantID: requestedItem.ChannelGrantID, Priority: priority + 1}
-			if err := tx.Create(&newItem).Error; err != nil {
-				return fmt.Errorf("failed to create group item: %w", err)
-			}
+			added = append(added, item)
 			continue
 		}
-		if current.Priority != priority+1 {
-			if err := tx.Model(&model.GroupItem{}).Where("id = ?", current.ID).
-				Update("priority", priority+1).Error; err != nil {
+		delete(existing, item.ChannelGrantID)
+		item.ID = current.ID
+		if current.Priority != item.Priority || current.Automatic != item.Automatic {
+			if err := tx.Model(item).Select("priority", "automatic").Updates(item).Error; err != nil {
 				return fmt.Errorf("failed to update group item: %w", err)
 			}
 		}
-		delete(existingByGrant, requestedItem.ChannelGrantID)
 	}
-
-	deletedIDs := make([]int, 0, len(existingByGrant))
-	for _, item := range existingByGrant {
-		deletedIDs = append(deletedIDs, item.ID)
+	if len(added) > 0 {
+		if err := tx.CreateInBatches(added, batchSize).Error; err != nil {
+			return fmt.Errorf("failed to add group items: %w", err)
+		}
 	}
-	if len(deletedIDs) == 0 {
+	if len(existing) == 0 {
 		return nil
 	}
-	// 被删掉的成员可能正是当前人工指定的成员, 需一并清空, 否则分组会指向一个已不存在的成员。
-	if err := tx.Model(&model.Group{}).
-		Where("id = ? AND active_item_id IN ?", groupID, deletedIDs).
-		Update("active_item_id", 0).Error; err != nil {
-		return fmt.Errorf("failed to clear active item: %w", err)
+	deleted := make([]int, 0, len(existing))
+	for _, item := range existing {
+		deleted = append(deleted, item.ID)
+		if item.ID == group.ActiveItemID {
+			group.ActiveItemID = 0
+		}
 	}
-	if err := tx.Delete(&model.GroupItem{}, deletedIDs).Error; err != nil {
+	if err := tx.Delete(&model.GroupItem{}, deleted).Error; err != nil {
 		return fmt.Errorf("failed to delete group items: %w", err)
 	}
 	return nil
@@ -222,6 +247,8 @@ func syncGroupItems(tx *gorm.DB, groupID int, requested []model.GroupItemInput) 
 
 // GroupDel 删除分组及其成员，成员删除不会影响被其他分组引用的渠道授权。
 func GroupDel(id int, ctx context.Context) error {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	group, ok := groupCache.Get(id)
 	if !ok {
 		return fmt.Errorf("group not found")
@@ -244,12 +271,21 @@ func groupRefreshCache(ctx context.Context) error {
 		Find(&groups).Error; err != nil {
 		return err
 	}
-	groupCache.Clear()
-	groupNameIndex.Clear()
+	// 渠道更新也会刷新分组，先覆盖仍存在的配置，避免转发期间出现短暂的空索引。
+	oldGroups := groupCache.GetAll()
+	oldNames := groupNameIndex.GetAll()
 	for _, group := range groups {
 		sortGroupItems(group.Items)
 		groupCache.Set(group.ID, group)
 		groupNameIndex.Set(group.Name, group.ID)
+		delete(oldGroups, group.ID)
+		delete(oldNames, group.Name)
+	}
+	for name := range oldNames {
+		groupNameIndex.Del(name)
+	}
+	for id := range oldGroups {
+		groupCache.Del(id)
 	}
 	return nil
 }
@@ -268,6 +304,13 @@ func sortGroupItems(items []model.GroupItem) {
 // 可用性在此一次定稿: 渠道与凭据均启用且模型, 凭据均存在时可转发, 否则仍列出该成员但标记不可用,
 // 由此界面无需再按渠道列表回查, 也不会出现前后端各判一套的分歧。
 func groupSnapshot(group model.Group) model.Group {
+	group.MatchRules = append([]model.GroupMatchRule{}, group.MatchRules...)
+	for i := range group.MatchRules {
+		rule := &group.MatchRules[i]
+		rule.ChannelIDs = append([]int{}, rule.ChannelIDs...)
+		rule.KeyIDs = append([]int{}, rule.KeyIDs...)
+	}
+	group.ExcludedGrantIDs = append([]int{}, group.ExcludedGrantIDs...)
 	// 成员恒为数组: 读取侧承诺该字段不为 null, 空分组也要给出空数组。
 	group.Items = append(make([]model.GroupItem, 0, len(group.Items)), group.Items...)
 	for i := range group.Items {
@@ -278,7 +321,7 @@ func groupSnapshot(group model.Group) model.Group {
 		group.Items[i].Protocols = grant.Protocols
 		channelModel, modelOK := channelModelCache.Get(grant.ChannelModelID)
 		channelKey, keyOK := channelKeyCache.Get(grant.ChannelKeyID)
-		if !modelOK || !keyOK {
+		if !modelOK || !keyOK || channelModel.ChannelID != channelKey.ChannelID {
 			continue
 		}
 		group.Items[i].ChannelID = channelModel.ChannelID

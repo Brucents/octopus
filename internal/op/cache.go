@@ -4,11 +4,23 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/bestruirui/octopus/internal/db"
 )
 
 func InitCache() error {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if err := db.GetDB().WithContext(ctx).Transaction(syncAutomaticGroups); err != nil {
+		return fmt.Errorf("synchronize automatic groups: %w", err)
+	}
+	return refreshCaches(ctx)
+}
+
+// 启动与导入都先在事务中完成分组同步，再持锁发布缓存。
+func refreshCaches(ctx context.Context) error {
 	if err := settingRefreshCache(ctx); err != nil {
 		return fmt.Errorf("setting refresh cache error: %v", err)
 	}

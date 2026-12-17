@@ -1,7 +1,7 @@
 import type { ChannelDetail } from '@/api/channel';
 
 // ChannelFormState 是渠道表单的全部可编辑内容。
-// 全按名称组织而不存主键: 后端凭据与模型都按名称匹配增删改, 而新建渠道和新加模型时主键尚不存在。
+// 保留已有凭据的主键，授权矩阵按模型名和凭据名组织。
 export type ChannelFormState = {
     name: string;
     dialect: ChannelDetail['dialect'];
@@ -11,7 +11,7 @@ export type ChannelFormState = {
     openai_chat_completion_path: string;
     openai_response_path: string;
     anthropic_message_path: string;
-    keys: { name: string; key: string; enabled: boolean }[];
+    keys: ChannelDetail['keys'];
     models: string[];
     grants: Map<string, number>; // 键为 grantKey(模型名, 凭据名), 值为 Protocol 位掩码。
     custom_header: ChannelDetail['custom_header'];
@@ -54,7 +54,7 @@ export function fromChannel(channel: ChannelDetail): ChannelFormState {
         openai_chat_completion_path: channel.openai_chat_completion_path,
         openai_response_path: channel.openai_response_path,
         anthropic_message_path: channel.anthropic_message_path,
-        keys: channel.keys.map(({ name, key, enabled }) => ({ name, key, enabled })),
+        keys: channel.keys.map((key) => ({ ...key })),
         models: [...channel.models],
         grants: new Map(channel.grants.map((g) => [grantKey(g.model_name, g.key_name), g.protocols])),
         custom_header: channel.custom_header,
@@ -90,7 +90,7 @@ export function toChannelDetail(state: ChannelFormState, id: number): ChannelDet
     return {
         ...toChannelConfig(state),
         id,
-        keys: state.keys.map(({ name, key, enabled }) => ({ name: name.trim(), key: key.trim(), enabled })),
+        keys: state.keys.map((item) => ({ ...item, name: item.name.trim(), key: item.key.trim() })),
         models: [...state.models],
         grants: [...state.grants]
             .filter(([, protocols]) => protocols !== 0)

@@ -1,7 +1,7 @@
-import { memo, useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { memo, useState, useMemo, useCallback } from 'react';
 import { Trash2, X, Pencil } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { type Group, type GroupUpdateRequest, useDeleteGroup, useUpdateGroup } from '@/api/group';
+import { type Group, type GroupCreateRequest, type GroupUpdateRequest, useDeleteGroup, useUpdateGroup } from '@/api/group';
 import { useTranslations } from 'use-intl';
 import { toast } from 'sonner';
 import { CopyIconButton } from '@/components/common/CopyButton';
@@ -9,7 +9,8 @@ import { IconButton } from '@/components/common/IconButton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { SelectedMember } from './ItemList';
 import { MemberList } from './ItemList';
-import { GroupEditor, type GroupEditorValues } from './Editor';
+import { GroupEditor } from './Editor';
+import { memberInput } from './utils';
 import {
     MorphingDialog,
     MorphingDialogContainer,
@@ -23,7 +24,7 @@ interface EditDialogContentProps {
     group: Group;
     displayMembers: SelectedMember[];
     isSubmitting: boolean;
-    onSubmit: (values: GroupEditorValues, onDone?: () => void) => void;
+    onSubmit: (values: GroupCreateRequest, membersEdited: boolean, onDone: () => void) => void;
 }
 
 function EditDialogContent({ group, displayMembers, isSubmitting, onSubmit }: EditDialogContentProps) {
@@ -35,6 +36,8 @@ function EditDialogContent({ group, displayMembers, isSubmitting, onSubmit }: Ed
                 key={`edit-group-${group.id}`}
                 initial={{
                     name: group.name,
+                    match_rules: group.match_rules,
+                    excluded_grant_ids: group.excluded_grant_ids,
                     mode: group.mode,
                     relay_config: group.relay_config,
                     members: displayMembers,
@@ -43,7 +46,7 @@ function EditDialogContent({ group, displayMembers, isSubmitting, onSubmit }: Ed
                 submittingText={t('create.submitting')}
                 isSubmitting={isSubmitting}
                 onCancel={() => setIsOpen(false)}
-                onSubmit={(v) => onSubmit(v, () => setIsOpen(false))}
+                onSubmit={(values, membersEdited) => onSubmit(values, membersEdited, () => setIsOpen(false))}
             />
         </MorphingDialogDescription>
     );
@@ -56,8 +59,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
     const deleteGroup = useDeleteGroup();
 
     const [confirmDelete, setConfirmDelete] = useState(false);
-    const [members, setMembers] = useState<SelectedMember[]>([]);
-    const isDragging = useRef(false);
+    const [pendingOrder, setPendingOrder] = useState<SelectedMember[]>();
 
     // 成员的名称, 所属渠道与可用性由后端随分组给出, 此处只做展示形状的转换。
     // 不可用的成员同样列出: 否则用户看不到它的存在也就无法移除。
@@ -65,6 +67,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
         (group.items || []).map((item) => ({
             id: String(item.channel_grant_id),
             channel_grant_id: item.channel_grant_id,
+            automatic: item.automatic,
             name: item.model_name,
             enabled: item.available,
             channel_id: item.channel_id,
@@ -76,27 +79,24 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
         [group.items]
     );
 
-    useEffect(() => {
-        if (!isDragging.current) setMembers([...displayMembers]);
-    }, [displayMembers]);
-
     const onSuccess = useCallback(() => toast.success(t('toast.updated')), [t]);
     const onError = useCallback((error: Error) => toast.error(t('toast.updateFailed'), { description: error.message }), [t]);
 
-    const handleDragStart = useCallback(() => { isDragging.current = true; }, []);
-    const handleDragFinish = useCallback(() => { isDragging.current = false; }, []);
-
-    // 成员为整体替换, 拖拽与移除都直接提交当前排列, 优先级由提交顺序决定。
-    const submitMembers = useCallback((next: SelectedMember[]) => {
+    // 重排只修改顺序，显式保留排除项，避免把拖动期间新增的自动成员当成手动移除。
+    const submitOrder = useCallback((next: SelectedMember[]) => {
+        if (updateGroup.isPending) return;
+        setPendingOrder(next);
         updateGroup.mutate(
-            { id: group.id, items: next.map((m) => ({ channel_grant_id: m.channel_grant_id })) },
-            { onSuccess, onError },
+            { id: group.id, items: next.map(memberInput), excluded_grant_ids: group.excluded_grant_ids },
+            { onSuccess, onError, onSettled: () => setPendingOrder(undefined) },
         );
-    }, [group.id, updateGroup, onSuccess, onError]);
+    }, [group.id, group.excluded_grant_ids, updateGroup, onSuccess, onError]);
 
     const handleRemoveMember = useCallback((id: string) => {
-        submitMembers(members.filter((m) => m.id !== id));
-    }, [members, submitMembers]);
+        const member = displayMembers.find((m) => m.id === id);
+        if (!member?.item_id || updateGroup.isPending) return;
+        updateGroup.mutate({ id: group.id, remove_item_id: member.item_id }, { onSuccess, onError });
+    }, [displayMembers, group.id, updateGroup, onSuccess, onError]);
 
     // 点击当前成员即取消选择, 提交 0。
     const handleActivate = useCallback((itemId: number) => {
@@ -107,10 +107,11 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
         );
     }, [activateItem, group.id, group.mode, group.runtime.current_item_id, onError, onSuccess]);
 
-    const handleSubmitEdit = useCallback((values: GroupEditorValues, onDone?: () => void) => {
+    const handleSubmitEdit = useCallback((values: GroupCreateRequest, membersEdited: boolean, onDone: () => void) => {
         const payload: GroupUpdateRequest & { id: number } = { id: group.id };
 
         if (values.name !== group.name) payload.name = values.name;
+        if (JSON.stringify(values.match_rules) !== JSON.stringify(group.match_rules)) payload.match_rules = values.match_rules;
         if (values.mode !== group.mode) payload.mode = values.mode;
         if (
             values.relay_config.member_max_attempts !== group.relay_config.member_max_attempts ||
@@ -120,26 +121,25 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
             values.relay_config.member_cooldown_seconds !== group.relay_config.member_cooldown_seconds ||
             values.relay_config.member_affinity_seconds !== group.relay_config.member_affinity_seconds
         ) payload.relay_config = values.relay_config;
-        // 成员集合与顺序有任一处不同就整体提交; 后端按授权主键匹配, 已有成员保留其主键与统计。
-        const nextGrantIDs = values.members.map((m) => m.channel_grant_id);
-        const currentGrantIDs = (group.items || []).map((item) => item.channel_grant_id);
-        if (nextGrantIDs.length !== currentGrantIDs.length || nextGrantIDs.some((id, i) => id !== currentGrantIDs[i])) {
-            payload.items = nextGrantIDs.map((channel_grant_id) => ({ channel_grant_id }));
+        // 仅改规则时由服务端同步，避免把预览中失配的自动项误记为人工排除。
+        if (membersEdited) payload.items = values.items;
+        if (membersEdited || JSON.stringify(values.excluded_grant_ids) !== JSON.stringify(group.excluded_grant_ids)) {
+            payload.excluded_grant_ids = values.excluded_grant_ids;
         }
 
         if (Object.keys(payload).length === 1) {
-            onDone?.();
+            onDone();
             return;
         }
 
         updateGroup.mutate(payload, {
             onSuccess: () => {
                 onSuccess();
-                onDone?.();
+                onDone();
             },
             onError,
         });
-    }, [group.id, group.items, group.mode, group.name, group.relay_config, onSuccess, onError, updateGroup]);
+    }, [group, onSuccess, onError, updateGroup]);
 
     return (
         <article className="flex flex-col rounded-3xl border border-border bg-card text-card-foreground p-4">
@@ -214,16 +214,13 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
 
             <section className="rounded-xl border border-border/50 bg-muted/30 overflow-hidden relative h-101">
                 <MemberList
-                    members={members}
-                    onReorder={setMembers}
+                    members={pendingOrder ?? displayMembers}
+                    onReorder={submitOrder}
                     onRemove={handleRemoveMember}
                     onActivate={group.mode === 'manual' ? handleActivate : undefined}
                     activeItemId={group.runtime.current_item_id}
                     group={group}
                     now={now}
-                    onDragStart={handleDragStart}
-                    onDrop={submitMembers}
-                    onDragFinish={handleDragFinish}
                     autoScrollOnAdd={false}
                     layoutScope={`card-${group.id}`}
                 />

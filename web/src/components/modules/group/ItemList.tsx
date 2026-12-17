@@ -19,6 +19,7 @@ import { MemberStatus } from './MemberStatus';
 export interface SelectedMember {
     id: string;
     channel_grant_id: number;
+    automatic: boolean;
     name: string;
     enabled: boolean;
     channel_id: number;
@@ -28,19 +29,37 @@ export interface SelectedMember {
     item_id?: number;
 }
 
+export function MemberInfo({ member }: { member: SelectedMember }) {
+    const t = useTranslations('group.form');
+    const { Icon, className: iconClassName } = getModelIcon(member.name);
+    const source = member.key_name ? `${member.channel_name} · ${member.key_name}` : member.channel_name;
+    return (
+        <>
+            <Icon aria-hidden="true" className={cn('shrink-0', iconClassName)} width={18} height={18} />
+            <div className="flex flex-col min-w-0 flex-1 gap-0.5">
+                <Tooltip>
+                    <TooltipTrigger asChild>
+                        <span className="w-fit max-w-full text-sm font-medium truncate leading-tight">
+                            {member.name}
+                        </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="top" sideOffset={10}>{member.name}</TooltipContent>
+                </Tooltip>
+                <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground leading-tight">
+                    <span className={cn('shrink-0', member.automatic && 'text-primary')}>{t(member.automatic ? 'automatic' : 'manual')}</span>
+                    <span className="truncate" title={source}>{source}</span>
+                </span>
+            </div>
+        </>
+    );
+}
+
 function reorderList<T>(list: T[], startIndex: number, endIndex: number): T[] {
     const result = [...list];
     const [removed] = result.splice(startIndex, 1);
     result.splice(endIndex, 0, removed);
     return result;
 }
-
-type MemberItemDnd = {
-    innerRef: DraggableProvided['innerRef'];
-    draggableProps: DraggableProvided['draggableProps'];
-    dragHandleProps: DraggableProvided['dragHandleProps'];
-    isDragging: boolean;
-};
 
 // MemberItem 渲染可拖拽成员、编辑排序操作及删除确认状态。
 function MemberItem({
@@ -57,6 +76,7 @@ function MemberItem({
     showConfirmDelete = true,
     layoutScope,
     dnd,
+    isDragging,
 }: {
     member: SelectedMember;
     members: SelectedMember[]; // 完整成员顺序，用于首尾移动。
@@ -70,10 +90,10 @@ function MemberItem({
     isRemoving?: boolean;
     showConfirmDelete?: boolean;
     layoutScope?: string;
-    dnd: MemberItemDnd;
+    dnd: DraggableProvided;
+    isDragging: boolean;
 }) {
     const t = useTranslations('group');
-    const { Icon, className: iconClassName } = getModelIcon(member.name);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const isDisabled = member.enabled === false;
 
@@ -90,8 +110,7 @@ function MemberItem({
             style={{
                 /* eslint-disable-next-line react-hooks/refs */
                 ...(dnd.draggableProps?.style ?? {}),
-                /* eslint-disable-next-line react-hooks/refs */
-                ...(dnd.isDragging ? { zIndex: 50, boxShadow: '0 8px 32px rgba(0,0,0,0.15)' } : null),
+                ...(isDragging ? { zIndex: 50, boxShadow: '0 8px 32px rgba(0,0,0,0.15)' } : null),
             }}
         >
             <div className={cn(
@@ -123,35 +142,14 @@ function MemberItem({
                     <GripVertical className="size-3.5 text-muted-foreground" />
                 </div>
 
-                <span className={cn(isDisabled && 'opacity-70')}>
-                    <Icon aria-hidden="true" className={iconClassName} width={18} height={18} />
-                </span>
-
-                <div className="flex flex-col min-w-0 flex-1">
-                    <Tooltip>
-                        <TooltipTrigger asChild>
-                            <span className={cn(
-                                'w-fit max-w-full text-sm font-medium truncate leading-tight',
-                                isDisabled && 'text-muted-foreground'
-                            )}>
-                                {member.name}
-                            </span>
-                        </TooltipTrigger>
-                        <TooltipContent key={member.name} side="top" sideOffset={10} align="center">
-                            {member.name}
-                        </TooltipContent>
-                    </Tooltip>
-                    <span className="text-[10px] text-muted-foreground truncate leading-tight">
-                        {member.key_name ? `${member.channel_name} · ${member.key_name}` : member.channel_name}
-                    </span>
-                </div>
+                <MemberInfo member={member} />
 
                 {group && <MemberStatus group={group} itemId={member.item_id} now={now} active={isActive} activeClassName="p-1" />}
 
                 {!group && (
                     <>
                         <IconButton
-                            disabled={index === 0 || isRemoving || dnd.isDragging}
+                            disabled={index === 0 || isRemoving || isDragging}
                             onClick={(event) => {
                                 event.stopPropagation();
                                 onReorder(reorderList(members, index, 0));
@@ -161,7 +159,7 @@ function MemberItem({
                             <ArrowUp className="size-3" />
                         </IconButton>
                         <IconButton
-                            disabled={index === members.length - 1 || isRemoving || dnd.isDragging}
+                            disabled={index === members.length - 1 || isRemoving || isDragging}
                             onClick={(event) => {
                                 event.stopPropagation();
                                 onReorder(reorderList(members, index, members.length - 1));
@@ -177,6 +175,7 @@ function MemberItem({
                     <motion.button
                         layoutId={`delete-btn-member-${layoutScope ?? 'default'}-${member.id}`}
                         type="button"
+                        aria-label={t('form.removeMember', { model: member.name, channel: member.channel_name, key: member.key_name })}
                         onClick={(event) => {
                             event.stopPropagation();
                             if (showConfirmDelete) setConfirmDelete(true);
@@ -200,6 +199,7 @@ function MemberItem({
                         >
                             <button
                                 type="button"
+                                aria-label={t('detail.actions.cancel')}
                                 onClick={(event) => {
                                     event.stopPropagation();
                                     setConfirmDelete(false);
@@ -210,6 +210,7 @@ function MemberItem({
                             </button>
                             <button
                                 type="button"
+                                aria-label={t('detail.actions.confirmDelete')}
                                 onClick={(event) => {
                                     event.stopPropagation();
                                     onRemove(member.id);
@@ -239,17 +240,6 @@ interface MemberListProps {
      * (i.e. a new member id is added). Useful in "editor" flows. Defaults to true.
      */
     autoScrollOnAdd?: boolean;
-    onDragStart?: () => void;
-    /**
-     * Called only when a drop results in a different order (i.e. commit reorder).
-     * Useful for persisting the new order.
-     */
-    onDrop?: (members: SelectedMember[]) => void;
-    /**
-     * Called whenever a drag ends (including cancel / same-index drop).
-     * Useful for lifecycle cleanup (e.g. clearing "isDragging" flags).
-     */
-    onDragFinish?: () => void;
     removingIds?: Set<string>;
     /**
      * When true, show a confirmation overlay before removing an item.
@@ -261,7 +251,7 @@ interface MemberListProps {
 }
 
 export function MemberList({
-    members,
+    members: currentMembers,
     onReorder,
     onRemove,
     onActivate,
@@ -269,13 +259,13 @@ export function MemberList({
     group,
     now = 0,
     autoScrollOnAdd = true,
-    onDragStart,
-    onDrop,
-    onDragFinish,
     removingIds = new Set(),
     showConfirmDelete = true,
     layoutScope: externalLayoutScope,
 }: MemberListProps) {
+    // 拖动时固定成员与索引，避免同步事件影响拖动目标。松手或取消后立即显示最新列表。
+    const [dragMembers, setDragMembers] = useState<SelectedMember[]>();
+    const members = dragMembers ?? currentMembers;
     const internalLayoutScope = useId();
     const layoutScope = externalLayoutScope ?? internalLayoutScope;
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -315,18 +305,10 @@ export function MemberList({
     }, [members.length, autoScrollOnAdd]);
 
     const handleDragEnd = (result: DropResult) => {
-        try {
-            const { destination, source } = result;
-            if (!destination) return;
-            if (destination.index === source.index) return;
-
-            const next = reorderList(members, source.index, destination.index);
-            onReorder(next);
-            onDrop?.(next);
-        } finally {
-            // Ensure drag lifecycle always finishes, even when drop is canceled.
-            onDragFinish?.();
-        }
+        setDragMembers(undefined);
+        const { destination, source } = result;
+        if (!destination || destination.index === source.index) return;
+        onReorder(reorderList(members, source.index, destination.index));
     };
 
     return (
@@ -350,7 +332,7 @@ export function MemberList({
                 ref={scrollContainerRef}
             >
                 <DragDropContext
-                    onDragStart={() => onDragStart?.()}
+                    onDragStart={() => setDragMembers(currentMembers)}
                     onDragEnd={handleDragEnd}
                 >
                     <Droppable
@@ -369,12 +351,8 @@ export function MemberList({
                                 isRemoving={false}
                                 showConfirmDelete={showConfirmDelete}
                                 layoutScope={layoutScope}
-                                dnd={{
-                                    innerRef: draggableProvided.innerRef,
-                                    draggableProps: draggableProvided.draggableProps,
-                                    dragHandleProps: draggableProvided.dragHandleProps,
-                                    isDragging: snapshot.isDragging,
-                                }}
+                                dnd={draggableProvided}
+                                isDragging={snapshot.isDragging}
                             />
                         )}
                     >
@@ -405,12 +383,8 @@ export function MemberList({
                                                 isRemoving={removingIds.has(member.id)}
                                                 showConfirmDelete={showConfirmDelete}
                                                 layoutScope={layoutScope}
-                                                dnd={{
-                                                    innerRef: draggableProvided.innerRef,
-                                                    draggableProps: draggableProvided.draggableProps,
-                                                    dragHandleProps: draggableProvided.dragHandleProps,
-                                                    isDragging: snapshot.isDragging,
-                                                }}
+                                                dnd={draggableProvided}
+                                                isDragging={snapshot.isDragging}
                                             />
                                         )}
                                     </Draggable>

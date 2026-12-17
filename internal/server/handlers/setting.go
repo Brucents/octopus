@@ -149,15 +149,15 @@ func importDB(c *gin.Context) {
 
 	result, err := op.DBImportIncremental(c.Request.Context(), &dump)
 	if err != nil {
-		resp.Error(c, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if result != nil { // 导入已提交，缓存刷新失败。
+			status = http.StatusInternalServerError
+		}
+		resp.Error(c, status, err.Error())
 		return
 	}
 
-	if err := op.InitCache(); err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-
+	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	resp.Success(c, result)
 }
 

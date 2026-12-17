@@ -61,7 +61,7 @@ export function FormKeys({ state, setState }: {
         // 名称在渠道内唯一, 递增取一个未占用的默认名。
         let n = state.keys.length + 1;
         while (state.keys.some((k) => k.name === `key-${n}`)) n += 1;
-        setState({ ...state, keys: [...state.keys, { name: `key-${n}`, key: '', enabled: true }] });
+        setState({ ...state, keys: [...state.keys, { id: 0, name: `key-${n}`, key: '', enabled: true }] });
         setDraft({ name: `key-${n}`, key: '' });
         setEditing(state.keys.length);
     };

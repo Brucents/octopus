@@ -3,6 +3,7 @@ package op
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/bestruirui/octopus/internal/db"
@@ -17,6 +18,8 @@ const dbDumpVersion = 5
 
 // DBExportAll 导出完整数据库内容，包括所有统计数据。
 func DBExportAll(ctx context.Context) (*model.DBDump, error) {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	conn := db.GetDB().WithContext(ctx)
 
 	d := &model.DBDump{
@@ -69,6 +72,8 @@ func DBExportAll(ctx context.Context) (*model.DBDump, error) {
 }
 
 func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImportResult, error) {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	if dump == nil {
 		return nil, fmt.Errorf("empty dump")
 	}
@@ -86,21 +91,35 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 		}
 		dump.Channels[i].ChannelConfig = config
 	}
+	for i := range dump.Groups {
+		group := &dump.Groups[i]
+		group.MatchRules = groupMatchRules(group.MatchRules, group.MatchRegex)
+		group.MatchRegex = ""
+		for index, rule := range group.MatchRules {
+			if _, err := compileGroupRule(rule); err != nil {
+				return nil, fmt.Errorf("import group %d rule %d: %w", group.ID, index+1, err)
+			}
+		}
+	}
 
 	conn := db.GetDB().WithContext(ctx)
 	res := &model.DBImportResult{RowsAffected: map[string]int64{}}
 	err := conn.Transaction(func(tx *gorm.DB) error {
-		// base tables
-		if n, err := createDoNothing(tx, dump.Channels); err != nil {
+		// GORM 创建时会用默认值 true 覆盖 false，保留备份中的原值用于恢复禁用状态。
+		if n, err := createDoNothing(tx, slices.Clone(dump.Channels)); err != nil {
 			return fmt.Errorf("import channels: %w", err)
 		} else {
 			res.RowsAffected["channels"] = n
 		}
 		// 渠道按主键冲突跳过, 统计需单独覆盖; 凭据与模型走整行覆盖, 统计随行一并导入。
 		for _, channel := range dump.Channels {
+			fields := []string{"input_token", "output_token", "input_cost", "output_cost", "wait_time", "request_success", "request_failed"}
+			if _, exists := channelCache.Get(channel.ID); !exists && !channel.Enabled {
+				fields = append(fields, "enabled")
+			}
 			if err := tx.Model(&model.Channel{}).
 				Where("id = ?", channel.ID).
-				Select("input_token", "output_token", "input_cost", "output_cost", "wait_time", "request_success", "request_failed").
+				Select(fields).
 				Updates(&channel).Error; err != nil {
 				return fmt.Errorf("import channel stats: %w", err)
 			}
@@ -110,10 +129,21 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 		} else {
 			res.RowsAffected["groups"] = n
 		}
-		if n, err := createUpsertAll(tx, dump.ChannelKeys, []clause.Column{{Name: "id"}}); err != nil {
+		if n, err := createUpsertAll(tx, slices.Clone(dump.ChannelKeys), []clause.Column{{Name: "id"}}); err != nil {
 			return fmt.Errorf("import channel_keys: %w", err)
 		} else {
 			res.RowsAffected["channel_keys"] = n
+		}
+		var disabledKeys []int
+		for _, key := range dump.ChannelKeys {
+			if !key.Enabled {
+				disabledKeys = append(disabledKeys, key.ID)
+			}
+		}
+		for ids := range slices.Chunk(disabledKeys, batchSize) {
+			if err := tx.Model(&model.ChannelKey{}).Where("id IN ?", ids).Update("enabled", false).Error; err != nil {
+				return fmt.Errorf("restore disabled channel keys: %w", err)
+			}
 		}
 		if n, err := createUpsertAll(tx, dump.ChannelModels, []clause.Column{{Name: "id"}}); err != nil {
 			return fmt.Errorf("import channel_models: %w", err)
@@ -167,12 +197,14 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 			res.RowsAffected["stats_api_key"] = n
 		}
 
-		return nil
+		return syncAutomaticGroups(tx)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return res, nil
+	refreshCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return res, refreshCaches(refreshCtx)
 }
 
 // batchSize 控制每次 INSERT 的最大行数。

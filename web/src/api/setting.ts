@@ -121,6 +121,7 @@ export function useExportDB() {
  * 导入数据库（上传 JSON 文件）
  */
 export function useImportDB() {
+    const queryClient = useQueryClient();
     return useMutation({
         mutationFn: async (file: File) => {
             const form = new FormData();
@@ -145,6 +146,10 @@ export function useImportDB() {
 
             // 支持后端标准 ApiResponse：{code,message,data:{...}}
             return typeof data === 'string' ? data as unknown as DBImportResult : data.data as DBImportResult;
+        },
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['channels'] });
+            queryClient.invalidateQueries({ queryKey: ['groups'] });
         },
     });
 }

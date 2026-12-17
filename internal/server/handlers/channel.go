@@ -88,7 +88,7 @@ func listChannelGrant(c *gin.Context) {
 }
 
 func createChannel(c *gin.Context) {
-	var req model.ChannelDetail
+	req := model.ChannelDetail{ChannelConfig: model.ChannelConfig{Enabled: true}}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		resp.Error(c, http.StatusBadRequest, resp.ErrInvalidJSON)
 		return
@@ -98,6 +98,7 @@ func createChannel(c *gin.Context) {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	if err := addChannelModelPrices(channel.Models, c.Request.Context()); err != nil {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -120,6 +121,7 @@ func updateChannel(c *gin.Context) {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	if err := addChannelModelPrices(channel.Models, c.Request.Context()); err != nil {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
@@ -144,6 +146,7 @@ func enableChannel(c *gin.Context) {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	resp.Success(c, nil)
 }
 
@@ -157,6 +160,7 @@ func deleteChannel(c *gin.Context) {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	if err := op.LLMCleanupGhosts(c.Request.Context()); err != nil {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return

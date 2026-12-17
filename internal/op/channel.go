@@ -2,9 +2,11 @@ package op
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/bestruirui/octopus/internal/db"
 	"github.com/bestruirui/octopus/internal/model"
@@ -64,6 +66,8 @@ func ChannelStatsList() []model.ChannelStats {
 // 三者在同一事务内落库: 授权按名称引用两侧, 待凭据与模型拿到主键后由 syncChannelGrants 解析,
 // 由此建一个带授权的渠道只需一趟请求。
 func ChannelCreate(detail *model.ChannelDetail, ctx context.Context) (*model.ChannelDetail, error) {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	if err := normalizeChannelDetail(detail); err != nil {
 		return nil, err
 	}
@@ -73,24 +77,27 @@ func ChannelCreate(detail *model.ChannelDetail, ctx context.Context) (*model.Cha
 		if err := tx.Create(&channel).Error; err != nil {
 			return fmt.Errorf("failed to create channel: %w", err)
 		}
+		// GORM 在 Create 时会把 false 替换成列默认值 true，须在同步前写回显式的禁用状态。
+		if !detail.Enabled {
+			if err := tx.Model(&channel).Update("enabled", false).Error; err != nil {
+				return err
+			}
+		}
 		return syncChannelChildren(tx, channel.ID, detail)
 	}); err != nil {
 		return nil, err
 	}
 
 	channelCache.Set(channel.ID, channel)
-	// 凭据, 模型与授权的主键都在事务内分配, 此刻只在库里; 重载子表缓存以让授权候选与转发都能查到。
-	if err := reloadChannelChildren(ctx, channel.ID); err != nil {
-		return nil, err
-	}
-	created := channelDetail(channel)
-	return &created, nil
+	return refreshChannelRoutes(channel)
 }
 
 // ChannelUpdate 按提交的完整配置整体替换渠道及其凭据, 模型与授权, 返回刷新后的配置。
 // 提交即全量而非按字段比对增量: 渠道是人工编辑的十几个字段, 表单本就一次给出完整配置,
 // 未列出的凭据与模型会被删除并级联删除其授权。
 func ChannelUpdate(detail *model.ChannelDetail, ctx context.Context) (*model.ChannelDetail, error) {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	if _, ok := channelCache.Get(detail.ID); !ok {
 		return nil, fmt.Errorf("channel not found")
 	}
@@ -122,8 +129,14 @@ func ChannelUpdate(detail *model.ChannelDetail, ctx context.Context) (*model.Cha
 	channelCache.Set(detail.ID, channel)
 	channelStatsNeedUpdateLock.Unlock()
 
-	// 凭据, 模型与授权的增删都会改变可选路由集合, 重载该渠道的三类缓存并刷新分组。
-	if err := reloadChannelChildren(ctx, detail.ID); err != nil {
+	return refreshChannelRoutes(channel)
+}
+
+// 渠道事务已提交，即使请求断开也要把授权和同步后的分组一起刷新。
+func refreshChannelRoutes(channel model.Channel) (*model.ChannelDetail, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := reloadChannelChildren(ctx, channel.ID); err != nil {
 		return nil, err
 	}
 	if err := groupRefreshCache(ctx); err != nil {
@@ -208,11 +221,16 @@ func syncChannelChildren(tx *gorm.DB, channelID int, detail *model.ChannelDetail
 	if err := syncChannelModels(tx, channelID, detail.Models); err != nil {
 		return err
 	}
-	return syncChannelGrants(tx, channelID, detail.Grants)
+	if err := syncChannelGrants(tx, channelID, detail.Grants); err != nil {
+		return err
+	}
+	return syncAutomaticGroups(tx)
 }
 
 // ChannelEnabled 更新渠道启用状态。
 func ChannelEnabled(id int, enabled bool, ctx context.Context) error {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	channel, ok := channelCache.Get(id)
 	if !ok {
 		return fmt.Errorf("channel not found")
@@ -227,6 +245,8 @@ func ChannelEnabled(id int, enabled bool, ctx context.Context) error {
 
 // ChannelDel 删除渠道及其凭据, 模型与渠道授权, 关联分组项由数据库外键级联删除。
 func ChannelDel(id int, ctx context.Context) error {
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	if _, ok := channelCache.Get(id); !ok {
 		return fmt.Errorf("channel not found")
 	}
@@ -240,7 +260,7 @@ func ChannelDel(id int, ctx context.Context) error {
 		if err := tx.Delete(&model.Channel{}, id).Error; err != nil {
 			return fmt.Errorf("failed to delete channel: %w", err)
 		}
-		return nil
+		return syncAutomaticGroups(tx)
 	}); err != nil {
 		return err
 	}
@@ -269,7 +289,9 @@ func ChannelDel(id int, ctx context.Context) error {
 	channelModelStatsNeedUpdateLock.Unlock()
 
 	channelGrantCache.Del(grantIDs...)
-	if err := groupRefreshCache(ctx); err != nil {
+	refreshCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := groupRefreshCache(refreshCtx); err != nil {
 		return fmt.Errorf("failed to refresh groups: %w", err)
 	}
 	return nil
@@ -301,6 +323,9 @@ func ChannelGrantGet(id int) (model.ChannelGrant, error) {
 	if !ok {
 		return model.ChannelGrant{}, fmt.Errorf("channel key %d not found", grant.ChannelKeyID)
 	}
+	if channelKey.ChannelID != channelModel.ChannelID {
+		return model.ChannelGrant{}, fmt.Errorf("channel grant %d references a key from another channel", id)
+	}
 	if !channelKey.Enabled {
 		return model.ChannelGrant{}, fmt.Errorf("channel key %d is disabled", channelKey.ID)
 	}
@@ -317,7 +342,7 @@ func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 	for _, grant := range channelGrantCache.GetAll() {
 		channelModel, modelOK := channelModelCache.Get(grant.ChannelModelID)
 		channelKey, keyOK := channelKeyCache.Get(grant.ChannelKeyID)
-		if !modelOK || !keyOK {
+		if !modelOK || !keyOK || channelModel.ChannelID != channelKey.ChannelID {
 			continue
 		}
 		channel, channelOK := channelCache.Get(channelModel.ChannelID)
@@ -325,16 +350,22 @@ func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 			continue
 		}
 		candidates = append(candidates, model.ChannelGrantCandidate{
-			ID:          grant.ID,
-			ChannelID:   channel.ID,
-			ChannelName: channel.Name,
-			ModelName:   channelModel.Name,
-			KeyName:     channelKey.Name,
-			Protocols:   grant.Protocols,
-			Available:   channel.Enabled && channelKey.Enabled,
+			ID:           grant.ID,
+			ChannelKeyID: channelKey.ID,
+			ChannelID:    channel.ID,
+			ChannelName:  channel.Name,
+			ModelName:    channelModel.Name,
+			KeyName:      channelKey.Name,
+			Protocols:    grant.Protocols,
+			Available:    channel.Enabled && channelKey.Enabled,
 		})
 	}
-	// 按渠道, 模型, 凭据三级定序: 分组页按这三级组织候选且不提供排序开关, 顺序须由此处定稿。
+	sortGrantCandidates(candidates)
+	return candidates
+}
+
+// 候选预览与入组使用同一顺序，避免数据库排序规则不同导致优先级变化。
+func sortGrantCandidates(candidates []model.ChannelGrantCandidate) {
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].ChannelID != candidates[j].ChannelID {
 			return candidates[i].ChannelID < candidates[j].ChannelID
@@ -344,7 +375,6 @@ func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 		}
 		return candidates[i].KeyName < candidates[j].KeyName
 	})
-	return candidates
 }
 
 // channelRefreshCache 从数据库刷新渠道, 凭据, 模型与渠道授权缓存。
@@ -410,6 +440,8 @@ func reloadChannelChildren(ctx context.Context, channelID int) error {
 		}
 	}
 
+	// 删除模型前记录旧授权，否则清理模型缓存后无法反查到已撤销授权的渠道。
+	previousGrants := channelGrantIDs(channelID)
 	// 先按库内行覆盖再清理消失的行: 配置以库内为准, 统计以缓存为准。
 	// 存活行的缓存值含尚未落库的累加, 比库内的行更新, 不能被库内的统计覆盖。
 	channelKeyStatsNeedUpdateLock.Lock()
@@ -444,18 +476,22 @@ func reloadChannelChildren(ctx context.Context, channelID int) error {
 	}
 	channelModelStatsNeedUpdateLock.Unlock()
 
-	// 授权不带统计, 直接按库内行整体替换。
-	for _, grantID := range channelGrantIDs(channelID) {
-		channelGrantCache.Del(grantID)
-	}
+	// 存活授权直接覆盖，避免其他请求在刷新期间读到空列表。
+	liveGrants := make(map[int]bool, len(grants))
 	for _, grant := range grants {
+		liveGrants[grant.ID] = true
 		channelGrantCache.Set(grant.ID, grant)
+	}
+	for _, id := range previousGrants {
+		if !liveGrants[id] {
+			channelGrantCache.Del(id)
+		}
 	}
 	return nil
 }
 
 // channelDetail 把渠道缓存与其凭据, 模型和授权合并为编辑表单所需的完整配置。
-// 授权按名称给出而不给主键: 名称在渠道内唯一, 提交时也按名称引用, 读写同一种寻址界面才无需翻译。
+// 授权按名称给出，凭据另带主键，以便编辑时区分改名与删除后重建。
 // 三个集合字段恒为数组, 空集合也给出, 免得各消费方各自兜底 null; Header 由写入侧保证已是数组。
 // 三者均按名称定序: 缓存遍历顺序随机, 而编辑表单不提供排序开关, 顺序须由此处定稿。
 func channelDetail(channel model.Channel) model.ChannelDetail {
@@ -465,7 +501,9 @@ func channelDetail(channel model.Channel) model.ChannelDetail {
 	keyNameByID := make(map[int]string)
 	for _, channelKey := range channelKeyCache.GetAll() {
 		if channelKey.ChannelID == channel.ID {
-			detail.Keys = append(detail.Keys, channelKey.ChannelKeyConfig)
+			config := channelKey.ChannelKeyConfig
+			config.KeyID = &channelKey.ID
+			detail.Keys = append(detail.Keys, config)
 			keyNameByID[channelKey.ID] = channelKey.Name
 		}
 	}
@@ -516,44 +554,69 @@ func channelGrantIDs(channelID int) []int {
 }
 
 // syncChannelKeys 按提交的凭据集合新增, 更新与删除渠道凭据。
-// 凭据在渠道内按名称唯一, 名称作为匹配依据; 删除凭据会级联删除其渠道授权。
+// 已有凭据按主键匹配，旧客户端未传主键时仍按名称匹配。
 func syncChannelKeys(tx *gorm.DB, channelID int, requested []model.ChannelKeyConfig) error {
 	var existing []model.ChannelKey
 	if err := tx.Where("channel_id = ?", channelID).Find(&existing).Error; err != nil {
 		return fmt.Errorf("failed to load channel keys: %w", err)
 	}
-	existingByName := make(map[string]model.ChannelKey, len(existing))
-	for _, channelKey := range existing {
-		existingByName[channelKey.Name] = channelKey
+	remaining := make(map[int]model.ChannelKey, len(existing))
+	byName := make(map[string]int, len(existing))
+	for _, key := range existing {
+		remaining[key.ID] = key
+		byName[key.Name] = key.ID
 	}
-	for _, requestedKey := range requested {
-		if current, ok := existingByName[requestedKey.Name]; ok {
-			if current.Key != requestedKey.Key || current.Enabled != requestedKey.Enabled {
-				if err := tx.Model(&model.ChannelKey{}).Where("id = ?", current.ID).
-					Updates(map[string]any{"key": requestedKey.Key, "enabled": requestedKey.Enabled}).Error; err != nil {
-					return fmt.Errorf("failed to update channel key: %w", err)
-				}
+	var changes []model.ChannelKey
+	for _, config := range requested {
+		id := byName[config.Name]
+		if config.KeyID != nil {
+			id = *config.KeyID
+			config.KeyID = nil
+		}
+		if id != 0 {
+			current, ok := remaining[id]
+			if !ok {
+				return fmt.Errorf("unknown or duplicate key %d for channel %d", id, channelID)
 			}
-			delete(existingByName, requestedKey.Name)
-			continue
+			delete(remaining, id)
+			if current.Name != config.Name {
+				// 同一渠道内名称唯一。先在事务内腾出旧名，允许多把 Key 互换名称。
+				if err := tx.Model(&current).Update("name", rand.Text()).Error; err != nil {
+					return fmt.Errorf("failed to rename channel key: %w", err)
+				}
+			} else if current.Key == config.Key && current.Enabled == config.Enabled {
+				continue
+			}
 		}
-		newKey := model.ChannelKey{ChannelID: channelID, ChannelKeyConfig: requestedKey}
-		if err := tx.Create(&newKey).Error; err != nil {
-			return fmt.Errorf("failed to create channel key: %w", err)
+		changes = append(changes, model.ChannelKey{ID: id, ChannelID: channelID, ChannelKeyConfig: config})
+	}
+	if len(remaining) > 0 {
+		deleted := make([]int, 0, len(remaining))
+		for id := range remaining {
+			deleted = append(deleted, id)
+		}
+		if err := clearActiveItems(tx, grantsOf(tx, "channel_key_id", deleted)); err != nil {
+			return err
+		}
+		if err := tx.Delete(&model.ChannelKey{}, deleted).Error; err != nil {
+			return fmt.Errorf("failed to delete channel keys: %w", err)
 		}
 	}
-	deletedKeyIDs := make([]int, 0, len(existingByName))
-	for _, channelKey := range existingByName {
-		deletedKeyIDs = append(deletedKeyIDs, channelKey.ID)
-	}
-	if len(deletedKeyIDs) == 0 {
-		return nil
-	}
-	if err := clearActiveItems(tx, grantsOf(tx, "channel_key_id", deletedKeyIDs)); err != nil {
-		return err
-	}
-	if err := tx.Delete(&model.ChannelKey{}, deletedKeyIDs).Error; err != nil {
-		return fmt.Errorf("failed to delete channel keys: %w", err)
+	for _, key := range changes {
+		if key.ID == 0 {
+			enabled := key.Enabled
+			if err := tx.Create(&key).Error; err != nil {
+				return fmt.Errorf("failed to create channel key: %w", err)
+			}
+			if enabled {
+				continue
+			}
+			// 与新建渠道相同，覆盖 GORM 写入的默认值。
+			key.Enabled = false
+		}
+		if err := tx.Model(&key).Select("name", "key", "enabled").Updates(&key).Error; err != nil {
+			return fmt.Errorf("failed to update channel key: %w", err)
+		}
 	}
 	return nil
 }

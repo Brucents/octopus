@@ -1,6 +1,6 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from './client';
-import { channelStatsQueryOptions, groupListQueryOptions, modelListQueryOptions } from './queries';
+import { channelStatsQueryOptions, modelListQueryOptions } from './queries';
 import { formatStatsMetrics, type StatsMetrics, type StatsMetricsFormatted } from './stats';
 
 // Protocol 是渠道支持的上游线协议位掩码，位值与后端 model.Protocol 一致，不可变更。
@@ -20,8 +20,9 @@ type CustomHeader = {
     header_value: string;
 };
 
-// ChannelKey 是渠道下的一份上游凭据；名称在渠道内唯一，读写都按它引用。
+// 渠道凭据按 ID 更新，改名时保留分组规则与授权关联。
 export type ChannelKey = {
+    id: number; // 新增时传 0。
     name: string;
     key: string;
     enabled: boolean;
@@ -130,7 +131,7 @@ export type FetchModel = {
 // 与渠道列表分开: 选取成员只需名称与可用性, 拉整份渠道会连带路径, 代理与凭据明文。
 export const channelGrantListQueryOptions = queryOptions({
     queryKey: ['channels', 'grants'],
-    queryFn: () => apiRequest<ChannelGrantCandidate[]>('/api/v1/channel/grants'),
+    queryFn: ({ signal }) => apiRequest<ChannelGrantCandidate[]>('/api/v1/channel/grants', { signal }),
 });
 
 // useChannelGrantList 获取分组页可选的全部渠道授权。
@@ -189,7 +190,7 @@ export function useChannelDetail(id?: number) {
  *   id: 0,
  *   name: 'OpenAI',
  *   base_url: 'https://api.openai.com',
- *   keys: [{ name: 'default', key: 'sk-xxx', enabled: true }],
+ *   keys: [{ id: 0, name: 'default', key: 'sk-xxx', enabled: true }],
  *   models: ['gpt-4o'],
  *   grants: [{ model_name: 'gpt-4o', key_name: 'default', protocols: Protocol.OpenAIResponse }],
  *   // ...其余配置字段
@@ -204,6 +205,7 @@ export function useCreateChannel() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['channels'] });
             queryClient.invalidateQueries({ queryKey: modelListQueryOptions.queryKey });
+            queryClient.invalidateQueries({ queryKey: ['groups'] });
         },
     });
 }
@@ -227,7 +229,7 @@ export function useUpdateChannel() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['channels'] });
             queryClient.invalidateQueries({ queryKey: modelListQueryOptions.queryKey });
-            queryClient.invalidateQueries({ queryKey: groupListQueryOptions.queryKey });
+            queryClient.invalidateQueries({ queryKey: ['groups'] });
         },
     });
 }
@@ -249,7 +251,7 @@ export function useDeleteChannel() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['channels'] });
             queryClient.invalidateQueries({ queryKey: modelListQueryOptions.queryKey });
-            queryClient.invalidateQueries({ queryKey: groupListQueryOptions.queryKey });
+            queryClient.invalidateQueries({ queryKey: ['groups'] });
         },
     });
 }
@@ -272,7 +274,7 @@ export function useEnableChannel() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['channels'] });
             // 渠道启停会改变其授权在分组内的可用性，成员列表要跟着刷新。
-            queryClient.invalidateQueries({ queryKey: groupListQueryOptions.queryKey });
+            queryClient.invalidateQueries({ queryKey: ['groups'] });
         },
     });
 }

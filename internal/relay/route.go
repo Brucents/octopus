@@ -51,6 +51,8 @@ func RouteStateOf(group model.Group) RouteState {
 	}
 	state := *route
 	state.Cooldowns = maps.Clone(route.Cooldowns)
+	// 自动同步可能刚移除了当前成员，读取时只清理副本，避免旧快照改写实时路由。
+	state.retainMembers(group.Items)
 	return state
 }
 
@@ -208,8 +210,13 @@ func groupRouteLocked(group model.Group) *RouteState {
 		route = &RouteState{GroupID: group.ID, Cooldowns: make(map[int]int64)}
 		routes[group.ID] = route
 	}
-	items := make(map[int]bool, len(group.Items))
-	for _, item := range group.Items {
+	route.retainMembers(group.Items)
+	return route
+}
+
+func (route *RouteState) retainMembers(members []model.GroupItem) {
+	items := make(map[int]bool, len(members))
+	for _, item := range members {
 		items[item.ID] = true
 	}
 	for itemID := range route.Cooldowns {
@@ -225,7 +232,6 @@ func groupRouteLocked(group model.Group) *RouteState {
 		route.AffinityUntil = 0
 		route.affinityArmed = false
 	}
-	return route
 }
 
 // itemOf 返回分组内指定 ID 的成员, 不存在时返回零值。

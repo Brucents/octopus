@@ -42,16 +42,17 @@ type ChannelConfig struct {
 
 // 单个上游渠道的共享配置; 路径按协议分别配置, 凭据由 ChannelKey 提供。
 type Channel struct {
-	ID            int            `json:"id" gorm:"primaryKey"`                                      // 渠道主键。
+	ID            int            `json:"id" gorm:"primaryKey"` // 渠道主键。
 	ChannelConfig                // 可编辑配置, 平铺为 channels 的各列。
 	Keys          []ChannelKey   `json:"-" gorm:"foreignKey:ChannelID;constraint:OnDelete:CASCADE"` // 渠道下的上游凭据; 不出 JSON, 读取走 ChannelDetail。
 	Models        []ChannelModel `json:"-" gorm:"foreignKey:ChannelID;constraint:OnDelete:CASCADE"` // 渠道提供的模型; 不出 JSON, 读取走 ChannelDetail。
 	StatsMetrics                 // 渠道自身的累计统计。
 }
 
-// 渠道凭据的可编辑配置; 名称在渠道内唯一, 整体替换时以它为匹配依据。
+// 渠道凭据的可编辑配置。已有凭据按 ID 更新，改名时保留授权和分组规则的关联。
 // 与 ChannelConfig 同理, 库内实体与读写接口共用这一份定义。
 type ChannelKeyConfig struct {
+	KeyID   *int   `json:"id,omitempty" gorm:"-"`                             // 仅渠道表单使用。0 表示新增，旧客户端省略时按名称匹配。
 	Name    string `json:"name" gorm:"not null;index:idx_channel_key,unique"` // 凭据名称, 界面展示与人工识别用。
 	Key     string `json:"key" gorm:"not null"`                               // 上游访问凭据。
 	Enabled bool   `json:"enabled" gorm:"default:true"`                       // 是否可用, 禁用后不参与选路但保留统计。
@@ -86,10 +87,10 @@ type ChannelGrant struct {
 
 // 渠道读写副本: 编辑表单的完整形状, 读取与提交同构。
 // 读写同构使前端无需为提交另建一套类型, 后端也无需按字段比对增量: 表单本就一次给出完整配置。
-// 凭据与模型只给界面用得上的字段: 两者在渠道内按名称唯一, 提交时也按名称引用, 主键与统计都无从使用。
+// 凭据带上主键以支持改名，授权仍按模型名和凭据名提交。
 // 集合字段恒为数组, 读取侧承诺不为 null。
 type ChannelDetail struct {
-	ID            int                  `json:"id"`     // 渠道主键; 创建时提交 0, 由数据库分配。
+	ID            int                  `json:"id"` // 渠道主键; 创建时提交 0, 由数据库分配。
 	ChannelConfig                      // 渠道自身的可编辑配置。
 	Keys          []ChannelKeyConfig   `json:"keys"`   // 渠道下的上游凭据。
 	Models        []string             `json:"models"` // 渠道提供的上游模型名称。
@@ -128,13 +129,26 @@ type ChannelModelStats struct {
 // 分组页只需按渠道分组列出可选授权并判断可用性, 由此无需再拉整份渠道列表:
 // 那里带着统计, 路径, 代理与凭据明文, 与选取成员无关。
 type ChannelGrantCandidate struct {
-	ID          int      `json:"id"`           // 授权主键, 分组成员按它引用。
-	ChannelID   int      `json:"channel_id"`   // 授权所属渠道 ID。
-	ChannelName string   `json:"channel_name"` // 授权所属渠道名称。
-	ModelName   string   `json:"model_name"`   // 授权引用的上游模型名称。
-	KeyName     string   `json:"key_name"`     // 授权引用的凭据名称。
-	Protocols   Protocol `json:"protocols"`    // 授权支持的协议位掩码。
-	Available   bool     `json:"available"`    // 渠道与凭据均启用且模型, 凭据均存在时为真。
+	ChannelKeyID int      `json:"-"`            // 自动匹配按凭据主键选取，名称只用于展示。
+	ID           int      `json:"id"`           // 授权主键, 分组成员按它引用。
+	ChannelID    int      `json:"channel_id"`   // 授权所属渠道 ID。
+	ChannelName  string   `json:"channel_name"` // 授权所属渠道名称。
+	ModelName    string   `json:"model_name"`   // 授权引用的上游模型名称。
+	KeyName      string   `json:"key_name"`     // 授权引用的凭据名称。
+	Protocols    Protocol `json:"protocols"`    // 授权支持的协议位掩码。
+	Available    bool     `json:"available"`    // 渠道与凭据均启用且模型, 凭据均存在时为真。
+}
+
+// GroupMatchSource 包含尚未获得任何模型授权的凭据，仅提供选择规则所需的主键和名称。
+type GroupMatchSource struct {
+	ID   int             `json:"id"`
+	Name string          `json:"name"`
+	Keys []GroupMatchKey `json:"keys"`
+}
+
+type GroupMatchKey struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
 // 追加到上游请求的单个 Header。

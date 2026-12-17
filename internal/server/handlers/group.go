@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"sync"
@@ -33,6 +34,14 @@ func init() {
 				Handle(streamGroupEvents),
 		).
 		AddRoute(
+			router.NewRoute("/sources", http.MethodGet).
+				Handle(groupMatchSources),
+		).
+		AddRoute(
+			router.NewRoute("/match", http.MethodPost).
+				Handle(matchGroupGrants),
+		).
+		AddRoute(
 			router.NewRoute("/create", http.MethodPost).
 				Handle(createGroup),
 		).
@@ -62,7 +71,7 @@ type groupResponse struct {
 
 // 分组变更事件, SSE 收到后按事件名原样转发。
 type groupEvent struct {
-	Name string // SSE 事件名: changed 表示分组配置或成员发生变更, deleted 表示分组已删除。
+	Name string // changed、deleted 为单个分组的变更，sources 通知客户端刷新授权及受影响的分组。
 	Data any    // changed 携带完整的 groupResponse, deleted 携带分组 ID。
 }
 
@@ -101,6 +110,8 @@ func streamGroupEvents(c *gin.Context) {
 	groupEventMu.Lock()
 	groupEventStreams[events] = struct{}{}
 	groupEventMu.Unlock()
+	// 订阅建立后立即通知客户端刷新快照，补齐断线期间的渠道变动。
+	c.Writer.Flush()
 	defer func() {
 		groupEventMu.Lock()
 		defer groupEventMu.Unlock()
@@ -169,6 +180,39 @@ func getGroup(c *gin.Context) {
 	resp.Success(c, groupResponse{Group: group, Runtime: relay.RouteStateOf(group)})
 }
 
+func groupMatchSources(c *gin.Context) {
+	resp.Success(c, op.GroupMatchSources())
+}
+
+// 预览与保存共用同一个匹配器，预览结果不落库。
+func matchGroupGrants(c *gin.Context) {
+	var req struct {
+		MatchRules []model.GroupMatchRule `json:"match_rules"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		resp.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	result, err := op.PreviewGroupMatches(c.Request.Context(), req.MatchRules)
+	if err != nil {
+		groupWriteError(c, err)
+		return
+	}
+	resp.Success(c, result)
+}
+
+func groupWriteError(c *gin.Context, err error) {
+	status := http.StatusInternalServerError
+	var matchErr *op.GroupMatchError
+	if errors.As(err, &matchErr) {
+		status = http.StatusBadRequest
+		if matchErr.Timeout {
+			status = http.StatusUnprocessableEntity
+		}
+	}
+	resp.Error(c, status, err.Error())
+}
+
 func createGroup(c *gin.Context) {
 	var req model.GroupCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -177,7 +221,7 @@ func createGroup(c *gin.Context) {
 	}
 	group, err := op.GroupCreate(&req, c.Request.Context())
 	if err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
+		groupWriteError(c, err)
 		return
 	}
 	response := groupResponse{Group: *group, Runtime: relay.RouteStateOf(*group)}
@@ -206,7 +250,7 @@ func updateGroup(c *gin.Context) {
 	}
 	group, err := op.GroupUpdate(id, &req, c.Request.Context())
 	if err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
+		groupWriteError(c, err)
 		return
 	}
 	// 选择模式变化后进程内路由不再适用, 丢弃它以免旧的冷却与亲和在切回故障转移时复活。
