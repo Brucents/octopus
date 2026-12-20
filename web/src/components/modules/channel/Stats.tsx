@@ -27,6 +27,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 
 type FormattedMetric = StatsMetricsFormatted['request_count'];
 
@@ -332,7 +333,7 @@ export function ChannelStats({ channel, onEdit }: {
                         </div>
                     </div>
                     {rightTab === 'keys' && (
-                        <div data-share-exclude>
+                        <div data-share-exclude className="flex flex-1 flex-col">
                             <ChannelKeyHealthList keys={healthQuery.data} loading={healthQuery.isPending} error={healthQuery.isError} retry={() => { void healthQuery.refetch(); }} />
                         </div>
                     )}
@@ -454,22 +455,52 @@ function ChannelKeyHealthList({ keys, loading, error, retry }: {
     const term = (keys?.length ?? 0) > 8 ? search.trim().toLowerCase() : '';
     const visibleKeys = (keys ?? []).filter((key) => (filter === 'all' || runtimeStatus(key, now) === filter)
         && key.name.toLowerCase().includes(term)).sort((a, b) => priority[runtimeStatus(a, now)] - priority[runtimeStatus(b, now)] || a.name.localeCompare(b.name));
+    const statusCounts = { all: keys?.length ?? 0, cooling: 0, invalid: 0, ok: 0 };
+    for (const key of keys ?? []) {
+        const status = runtimeStatus(key, now);
+        if (status === 'cooling' || status === 'invalid' || status === 'ok') statusCounts[status] += 1;
+    }
+    const filterOptions: { value: typeof filter; label: string; count: number; dot?: string }[] = [
+        { value: 'all', label: t('keyFilterAll'), count: statusCounts.all },
+        { value: 'cooling', label: t('keyFilterCooling'), count: statusCounts.cooling, dot: 'bg-orange-500' },
+        { value: 'invalid', label: t('keyInvalid'), count: statusCounts.invalid, dot: 'bg-destructive' },
+        { value: 'ok', label: t('keyOk'), count: statusCounts.ok, dot: 'bg-emerald-500' },
+    ];
 
     return (
-        <div className="flex h-[min(26rem,calc(100vh-13rem))] min-h-0 flex-col gap-2">
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {(['all', 'cooling', 'invalid', 'ok'] as const).map((value) => (
-                    <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)} className={'rounded-lg px-2 py-1 text-xs transition-colors ' + (filter === value ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted/50')}>
-                        {t(value === 'all' ? 'keyFilterAll' : value === 'cooling' ? 'keyFilterCooling' : value === 'invalid' ? 'keyInvalid' : 'keyOk')}
-                    </button>
-                ))}
-            </div>
-            {(keys?.length ?? 0) > 8 && (
-                <div className="relative shrink-0">
-                    <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
-                    <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('keySearch')} aria-label={t('keySearch')} className="h-8 rounded-xl pl-8 text-xs" />
+        <div className="flex min-h-[min(26rem,calc(100vh-13rem))] flex-1 flex-col gap-2 @2xl/stats:min-h-0">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-0.5 rounded-xl bg-muted/60 p-0.5">
+                    {filterOptions.map(({ value, label, count, dot }) => {
+                        const active = filter === value;
+                        return (
+                            <button
+                                key={value}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setFilter(value)}
+                                className={cn(
+                                    'flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs transition-colors',
+                                    active ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                                )}
+                            >
+                                {dot && <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', dot, !active && 'opacity-60')} />}
+                                <span>{label}</span>
+                                <span className={cn(
+                                    'min-w-4 rounded-full px-1 py-px text-center text-[10px] leading-none tabular-nums transition-colors',
+                                    active ? 'bg-muted text-foreground' : 'bg-background/70 text-muted-foreground'
+                                )}>{count}</span>
+                            </button>
+                        );
+                    })}
                 </div>
-            )}
+                {(keys?.length ?? 0) > 8 && (
+                    <div className="relative min-w-36 flex-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                        <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('keySearch')} aria-label={t('keySearch')} className="h-8 rounded-xl pl-8 text-xs" />
+                    </div>
+                )}
+            </div>
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card p-2">
                 {loading ? <p className="py-6 text-center text-xs text-muted-foreground">{t('keyLoading')}</p> : error ? (
                     <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
