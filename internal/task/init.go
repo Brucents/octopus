@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bestruirui/octopus/internal/model"
+	"github.com/bestruirui/octopus/internal/modelrefresh"
 	"github.com/bestruirui/octopus/internal/op"
 	"github.com/bestruirui/octopus/internal/price"
 	"github.com/charmbracelet/log"
@@ -38,4 +39,17 @@ func Init() {
 	}
 	statsSaveInterval := time.Duration(statsSaveIntervalMinutes) * time.Minute
 	Register(TaskStatsSave, statsSaveInterval, false, op.StatsSaveDBTask)
+
+	// 注册渠道凭据模型定时刷新任务, 0 小时表示暂停。
+	modelRefreshIntervalHours, err := op.SettingGetInt(model.SettingKeyModelRefreshInterval)
+	if err != nil {
+		log.Warnf("failed to get model refresh interval: %v", err)
+		return
+	}
+	modelRefreshInterval := time.Duration(modelRefreshIntervalHours) * time.Hour
+	Register(string(model.SettingKeyModelRefreshInterval), modelRefreshInterval, false, func() {
+		if err := modelrefresh.RefreshAll(context.Background()); err != nil {
+			log.Warnf("failed to refresh channel models: %v", err)
+		}
+	})
 }

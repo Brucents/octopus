@@ -25,9 +25,8 @@ var (
 // Register 注册一个定时任务
 // runOnStart: 是否在启动时立即执行一次
 func Register(name string, interval time.Duration, runOnStart bool, fn func()) {
-	if interval <= 0 {
-		log.Debugf("task %s not registered: interval is 0", name)
-		return
+	if interval < 0 {
+		interval = 0
 	}
 
 	tasksMu.Lock()
@@ -44,34 +43,32 @@ func Register(name string, interval time.Duration, runOnStart bool, fn func()) {
 		fn:         fn,
 		runOnStart: runOnStart,
 		stopCh:     make(chan struct{}),
-		updateCh:   make(chan time.Duration),
+		updateCh:   make(chan time.Duration, 1),
 	}
 	log.Debugf("task %s registered with interval %v, runOnStart: %v", name, interval, runOnStart)
 }
 
 // Update 更新任务的执行间隔
-// 当 interval 为 0 时，删除任务
+// 当 interval 为 0 时暂停任务, 之后可再用正数间隔恢复, 任务本身保留
 func Update(name string, interval time.Duration) {
+	if interval < 0 {
+		interval = 0
+	}
 	tasksMu.Lock()
 	entry, exists := tasks[name]
+	tasksMu.Unlock()
 	if !exists {
-		tasksMu.Unlock()
 		log.Warnf("task %s not found", name)
 		return
 	}
 
-	if interval <= 0 {
-		delete(tasks, name)
-		tasksMu.Unlock()
-		close(entry.stopCh)
-		log.Infof("task %s removed: interval is 0", name)
-		return
-	}
-	tasksMu.Unlock()
-
 	select {
 	case entry.updateCh <- interval:
-		log.Infof("task %s interval updated to %v", name, interval)
+		if interval == 0 {
+			log.Infof("task %s paused", name)
+		} else {
+			log.Infof("task %s interval updated to %v", name, interval)
+		}
 	default:
 		log.Warnf("task %s update channel full, skipping", name)
 	}
@@ -95,17 +92,36 @@ func runTask(entry *taskEntry) {
 		go entry.fn()
 	}
 
-	entry.ticker = time.NewTicker(entry.interval)
-	defer entry.ticker.Stop()
+	var ticker *time.Ticker
+	var tick <-chan time.Time
+	applyInterval := func(interval time.Duration) {
+		if interval < 0 {
+			interval = 0
+		}
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tick = nil
+		}
+		entry.interval = interval
+		if interval > 0 {
+			ticker = time.NewTicker(interval)
+			tick = ticker.C
+		}
+	}
+	applyInterval(entry.interval)
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
 
 	for {
 		select {
-		case <-entry.ticker.C:
+		case <-tick:
 			go entry.fn()
 		case newInterval := <-entry.updateCh:
-			entry.ticker.Stop()
-			entry.interval = newInterval
-			entry.ticker = time.NewTicker(newInterval)
+			applyInterval(newInterval)
 		case <-entry.stopCh:
 			return
 		}

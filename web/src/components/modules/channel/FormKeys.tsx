@@ -1,12 +1,11 @@
 import { useId, useState, type Dispatch, type SetStateAction } from 'react';
-import { Plus, Trash2, Pencil, Check, RefreshCw, Search, X, ChevronDown, Square, Upload } from 'lucide-react';
+import { Plus, Trash2, Pencil, Check, RefreshCw, Search, X, Square, Upload } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Progress } from '@/components/ui/progress';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { useMorphingDialog } from '@/components/ui/morphing-dialog';
 import { IconButton } from '@/components/common/IconButton';
@@ -32,7 +31,6 @@ export function FormKeys({ state, setState }: {
     const [importing, setImporting] = useState(false);
     const [importText, setImportText] = useState('');
     const [imported, setImported] = useState<string[]>([]);
-    const [probeMenuOpen, setProbeMenuOpen] = useState(false);
 
     const grantCounts = new Map(state.keys.map((key) => [key.name, 0]));
     for (const [mapKey, protocols] of state.grants) {
@@ -40,8 +38,6 @@ export function FormKeys({ state, setState }: {
         if (protocols && grantCounts.has(keyName)) grantCounts.set(keyName, (grantCounts.get(keyName) ?? 0) + 1);
     }
     const enabledNames = state.keys.filter((key) => key.enabled && key.key.trim()).map((key) => key.name);
-    const pendingNames = enabledNames.filter((name) => probeMap[name]?.status === 'failed'
-        || (probeMap[name]?.status !== 'ok' && !grantCounts.get(name)));
     const failedNames = state.keys.filter((key) => probeMap[key.name]?.status === 'failed' && key.key.trim()).map((key) => key.name);
     const importedNames = imported.filter((name) => state.keys.some((key) => key.name === name));
     const probing = batchProgress.running || Object.values(probeMap).some((value) => value.status === 'probing');
@@ -84,6 +80,11 @@ export function FormKeys({ state, setState }: {
         });
         setImported((prev) => prev.map((value) => value === previous ? name : value));
         setEditing(null);
+        // 新增或替换凭据后自动探测一次模型。
+        if (keyValue && original.key !== keyValue) {
+            const nextState = { ...state, keys: state.keys.map((item) => item === original ? { ...item, name, key: keyValue } : item) };
+            void probe(nextState, setState, name);
+        }
     };
 
     const remove = (names: string[]) => {
@@ -129,10 +130,14 @@ export function FormKeys({ state, setState }: {
         setImportText('');
         setSearch('');
         setImporting(false);
+        // 导入的凭据同样在添加后自动探测一次模型。
+        if (added.length && state.base_url.trim()) {
+            const nextState = { ...state, keys: [...state.keys, ...added] };
+            void startBatch(nextState, setState, added.map((key) => key.name));
+        }
     };
 
     const batch = (names: string[]) => {
-        setProbeMenuOpen(false);
         void startBatch(state, setState, names);
     };
 
@@ -142,30 +147,17 @@ export function FormKeys({ state, setState }: {
                 <span className="text-sm font-medium tabular-nums">{t('keys')} ({state.keys.length})</span>
                 <div className="flex items-center gap-1">
                     {batchProgress.running ? (
-                        <Button type="button" variant="secondary" onClick={stopBatch} className="h-8 rounded-xl px-2 text-xs">
-                            <Square className="size-3" />{t('batchProbeStop')}
-                        </Button>
+                        <IconButton onClick={stopBatch} className="size-8" tip={t('batchProbeStop')} aria-label={t('batchProbeStop')}>
+                            <Square className="size-3.5 fill-current" />
+                        </IconButton>
                     ) : (
-                        <div className="flex items-center">
-                            <Button type="button" variant="secondary" disabled={!canProbe} onClick={() => batch(pendingNames.length ? pendingNames : enabledNames)} className="h-8 rounded-l-xl rounded-r-none px-2 text-xs">
-                                <RefreshCw className="size-3.5" />{t('batchProbe')}
-                            </Button>
-                            <Popover open={probeMenuOpen} onOpenChange={setProbeMenuOpen}>
-                                <PopoverTrigger asChild>
-                                    <Button type="button" variant="secondary" disabled={!canProbe} aria-label={t('batchProbeOptions')} className="h-8 rounded-l-none rounded-r-xl border-l border-border px-1">
-                                        <ChevronDown className="size-3.5" />
-                                    </Button>
-                                </PopoverTrigger>
-                                <PopoverContent align="end" className="w-auto max-w-72 rounded-xl p-1">
-                                    <Button type="button" variant="ghost" disabled={!pendingNames.length} onClick={() => batch(pendingNames)} className="flex h-8 w-full justify-start rounded-lg text-xs">{t('batchProbePending')}</Button>
-                                    <Button type="button" variant="ghost" onClick={() => batch(enabledNames)} className="flex h-8 w-full justify-start rounded-lg text-xs">{t('batchProbeAll')}</Button>
-                                </PopoverContent>
-                            </Popover>
-                        </div>
+                        <IconButton disabled={!canProbe} onClick={() => batch(enabledNames)} className="size-8" tip={t('batchProbe')} aria-label={t('batchProbe')}>
+                            <RefreshCw className="size-4" />
+                        </IconButton>
                     )}
-                    <Button type="button" variant="outline" onClick={() => { setImporting(!importing); setEditing(null); }} className="h-8 rounded-xl px-2 text-xs" aria-pressed={importing}>
-                        <Upload className="size-3.5" />{t('batchImport')}
-                    </Button>
+                    <IconButton onClick={() => { setImporting(!importing); setEditing(null); }} className={'size-8' + (importing ? ' text-primary hover:text-primary' : '')} tip={t('batchImport')} aria-pressed={importing} aria-label={t('batchImport')}>
+                        <Upload className="size-4" />
+                    </IconButton>
                     <IconButton onClick={add} className="size-8" tip={t('keyAdd')} aria-label={t('keyAdd')}><Plus className="size-4" /></IconButton>
                 </div>
             </div>

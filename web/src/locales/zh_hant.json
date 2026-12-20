@@ -153,6 +153,11 @@
             "label": "統計保存週期（分鐘）",
             "placeholder": "請輸入週期（分鐘）"
         },
+        "modelRefreshInterval": {
+            "label": "模型定時刷新（小時）",
+            "placeholder": "請輸入週期（小時）",
+            "hint": "定時刷新所有已啟用渠道中已啟用憑證的模型列表，填 0 關閉；預設 24 小時"
+        },
         "corsAllowOrigins": {
             "label": "CORS 跨網域白名單",
             "hint": "為空禁止跨網域，* 允許所有",

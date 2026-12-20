@@ -16,6 +16,26 @@ type ProbeTask = { key: ChannelKey; controller: AbortController; invalidated: bo
 type BatchProgress = { running: boolean; total: number; completed: number; succeeded: number; failed: number };
 type Batch = { controller: AbortController; tasks: ProbeTask[]; silent: boolean };
 const emptyProgress: BatchProgress = { running: false, total: 0, completed: 0, succeeded: 0, failed: 0 };
+const batchConcurrency = 3;
+const requestDelayMs = 500;
+
+function delay(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve) => {
+        if (signal.aborted) {
+            resolve();
+            return;
+        }
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+}
 
 export function useModelProbe(enabled = true) {
     const t = useTranslations('channel.form');
@@ -119,9 +139,13 @@ export function useModelProbe(enabled = true) {
                 if (result.status === 'ok') { progress.succeeded++; progress.completed++; }
                 else if (result.status === 'failed') { progress.failed++; progress.completed++; }
                 if (active.current && batch.current === current) setBatchProgress({ ...progress });
+                // 每次请求之间留出间隔, 避免并发探测触发上游限流。
+                if (!current.controller.signal.aborted && cursor < current.tasks.length) {
+                    await delay(requestDelayMs, current.controller.signal);
+                }
             }
         };
-        await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+        await Promise.all(Array.from({ length: Math.min(batchConcurrency, targets.length) }, worker));
         current.controller.signal.removeEventListener('abort', abortTasks);
         if (batch.current !== current) return;
         batch.current = null;

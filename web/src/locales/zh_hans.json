@@ -153,6 +153,11 @@
             "label": "统计保存周期（分钟）",
             "placeholder": "请输入周期（分钟）"
         },
+        "modelRefreshInterval": {
+            "label": "模型定时刷新（小时）",
+            "placeholder": "请输入周期（小时）",
+            "hint": "定时刷新所有已启用渠道中已启用凭据的模型列表，填 0 关闭；默认 24 小时"
+        },
         "corsAllowOrigins": {
             "label": "CORS 跨域白名单",
             "hint": "为空禁止跨域，* 允许所有",

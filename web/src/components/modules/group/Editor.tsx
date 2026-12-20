@@ -327,7 +327,7 @@ export function GroupEditor({
     return (
         <form onSubmit={handleSubmit} className="flex flex-col h-full min-h-0 ">
             <div className="flex-1 min-h-0 overflow-hidden px-1">
-                <FieldGroup className="gap-4 flex flex-col min-h-0 h-full">
+                <FieldGroup className="gap-3 flex flex-col min-h-0 h-full">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <Field>
                             <FieldLabel htmlFor="group-name">{t('form.name')}</FieldLabel>
@@ -475,17 +475,17 @@ export function GroupEditor({
                 </FieldGroup>
             </div>
 
-            <div className="pt-4 mt-auto shrink-0">
+            <div className="pt-3 mt-auto shrink-0">
                 <div className="flex gap-2">
                     {onCancel && (
-                        <Button type="button" variant="secondary" className="flex-1 rounded-xl h-11" onClick={onCancel}>
+                        <Button type="button" variant="secondary" className="flex-1 rounded-xl h-10" onClick={onCancel}>
                             {t('detail.actions.cancel')}
                         </Button>
                     )}
                     <Button
                         type="submit"
                         disabled={!isValid || isSubmitting}
-                        className="flex-1 rounded-xl h-11"
+                        className="flex-1 rounded-xl h-10"
                     >
                         {isSubmitting ? submittingText : submitText}
                     </Button>

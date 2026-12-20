@@ -53,6 +53,9 @@ func init() {
 			router.NewRoute("/delete/:id", http.MethodDelete).
 				Handle(deleteGroup),
 		)
+	op.SetChannelModelsRefreshedHook(func() {
+		publishGroupEvent(groupEvent{Name: "sources", Data: true})
+	})
 }
 
 // groupResponse 是分组读取响应: 分组配置加其当前实时路由状态。

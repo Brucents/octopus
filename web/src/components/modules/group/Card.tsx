@@ -181,7 +181,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                         <MorphingDialogContainer>
                             <MorphingDialogContent
                                 dismissOnClickOutside={false}
-                                className="relative w-screen max-w-full md:max-w-4xl bg-card text-card-foreground px-6 py-4 rounded-3xl h-[calc(100vh-2rem)] flex flex-col overflow-hidden"
+                                className="relative w-[min(calc(100vw-2rem),48rem)] h-[min(calc(100vh-4rem),40rem)] bg-card text-card-foreground px-6 py-4 rounded-3xl flex flex-col overflow-hidden"
                             >
                                 <EditDialogContent
                                     group={group}

@@ -153,6 +153,11 @@
             "label": "Stats Save Interval",
             "placeholder": "Enter interval in minutes"
         },
+        "modelRefreshInterval": {
+            "label": "Scheduled Model Refresh (hours)",
+            "placeholder": "Enter interval in hours",
+            "hint": "Periodically refreshes models for enabled keys of all enabled channels; set 0 to disable, default 24 hours"
+        },
         "corsAllowOrigins": {
             "label": "CORS Allowed Origins",
             "hint": "Empty = deny all, * = allow all",

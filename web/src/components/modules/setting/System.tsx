@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { Monitor, Globe, Clock, Shield, Filter, HelpCircle, X } from 'lucide-react';
+import { Monitor, Globe, Clock, Shield, Filter, HelpCircle, X, RefreshCw } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useSettingList, useSetSetting, SettingKey } from '@/api/setting';
@@ -14,12 +14,14 @@ export function SettingSystem() {
 
     const [proxyUrl, setProxyUrl] = useState('');
     const [statsSaveInterval, setStatsSaveInterval] = useState('');
+    const [modelRefreshInterval, setModelRefreshInterval] = useState('');
     const [corsAllowOrigins, setCorsAllowOrigins] = useState('');
     const [corsInputValue, setCorsInputValue] = useState('');
     const [modelFilter, setModelFilter] = useState('');
 
     const initialProxyUrl = useRef('');
     const initialStatsSaveInterval = useRef('');
+    const initialModelRefreshInterval = useRef('');
     const initialCorsAllowOrigins = useRef('');
     const initialModelFilter = useRef('');
 
@@ -27,6 +29,7 @@ export function SettingSystem() {
         if (settings) {
             const proxy = settings.find(s => s.key === SettingKey.ProxyURL);
             const interval = settings.find(s => s.key === SettingKey.StatsSaveInterval);
+            const refreshInterval = settings.find(s => s.key === SettingKey.ModelRefreshInterval);
             const cors = settings.find(s => s.key === SettingKey.CORSAllowOrigins);
             const modelFilterSetting = settings.find(s => s.key === SettingKey.ModelFilter);
             if (proxy) {
@@ -36,6 +39,10 @@ export function SettingSystem() {
             if (interval) {
                 queueMicrotask(() => setStatsSaveInterval(interval.value));
                 initialStatsSaveInterval.current = interval.value;
+            }
+            if (refreshInterval) {
+                queueMicrotask(() => setModelRefreshInterval(refreshInterval.value));
+                initialModelRefreshInterval.current = refreshInterval.value;
             }
             if (cors) {
                 queueMicrotask(() => setCorsAllowOrigins(cors.value));
@@ -58,6 +65,8 @@ export function SettingSystem() {
                     initialProxyUrl.current = value;
                 } else if (key === SettingKey.StatsSaveInterval) {
                     initialStatsSaveInterval.current = value;
+                } else if (key === SettingKey.ModelRefreshInterval) {
+                    initialModelRefreshInterval.current = value;
                 } else if (key === SettingKey.CORSAllowOrigins) {
                     initialCorsAllowOrigins.current = value;
                 } else if (key === SettingKey.ModelFilter) {
@@ -155,6 +164,31 @@ export function SettingSystem() {
                     onChange={(e) => setStatsSaveInterval(e.target.value)}
                     onBlur={() => handleSave('stats_save_interval', statsSaveInterval, initialStatsSaveInterval.current)}
                     placeholder={t('statsSaveInterval.placeholder')}
+                    className="w-48 rounded-xl"
+                />
+            </div>
+
+            {/* 模型定时刷新 */}
+            <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                    <RefreshCw className="h-5 w-5 text-muted-foreground" />
+                    <span className="text-sm font-medium">{t('modelRefreshInterval.label')}</span>
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <HelpCircle className="size-4 text-muted-foreground cursor-help" />
+                        </TooltipTrigger>
+                        <TooltipContent side="top" sideOffset={10} align="center">
+                            {t('modelRefreshInterval.hint')}
+                        </TooltipContent>
+                    </Tooltip>
+                </div>
+                <Input
+                    type="number"
+                    min={0}
+                    value={modelRefreshInterval}
+                    onChange={(e) => setModelRefreshInterval(e.target.value)}
+                    onBlur={() => handleSave(SettingKey.ModelRefreshInterval, modelRefreshInterval, initialModelRefreshInterval.current)}
+                    placeholder={t('modelRefreshInterval.placeholder')}
                     className="w-48 rounded-xl"
                 />
             </div>
