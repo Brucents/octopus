@@ -381,12 +381,12 @@ func groupSnapshot(group model.Group) model.Group {
 		}
 		group.Items[i].ChannelModelID = grant.ChannelModelID
 		group.Items[i].ChannelKeyID = grant.ChannelKeyID
-		group.Items[i].Protocols = grant.Protocols
 		channelModel, modelOK := channelModelCache.Get(grant.ChannelModelID)
 		channelKey, keyOK := channelKeyCache.Get(grant.ChannelKeyID)
 		if !modelOK || !keyOK || channelModel.ChannelID != channelKey.ChannelID {
 			continue
 		}
+		group.Items[i].Protocols = channelModel.Protocols
 		group.Items[i].ChannelID = channelModel.ChannelID
 		group.Items[i].ModelName = channelModel.Name
 		group.Items[i].KeyName = channelKey.Name

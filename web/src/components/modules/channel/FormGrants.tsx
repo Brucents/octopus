@@ -1,5 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eraser, Plus, Search, Trash2, type LucideIcon } from 'lucide-react';
+import { Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eraser, Plus, Search, Trash2, type LucideIcon } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { Protocol } from '@/api/channel';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -10,44 +10,38 @@ import { grantKey, type ChannelFormState } from './state';
 type FormSetter = Dispatch<SetStateAction<ChannelFormState>>;
 type KeyFilter = { mode: 'granted' | 'ungranted' | 'all'; search: string };
 
-// 表头、模型行、凭据子行共用固定的三协议列与删除列。
-function GrantCells({ state, setState, models, keyNames, remove, canRemove = models.length > 0, icon: Icon, tip }: {
+// 表头与模型行共用固定的三协议列与删除列; 协议位归属模型, 与凭据无关。
+// 渠道声明了上游协议时协议列锁定为声明值, 不允许逐模型修改。
+function GrantCells({ state, setState, models, remove, canRemove = models.length > 0, locked = false, icon: Icon, tip }: {
     state: ChannelFormState;
     setState: FormSetter;
     models: string[];
-    keyNames: string[];
     remove?: () => void;
     canRemove?: boolean;
+    locked?: boolean;
     icon: LucideIcon;
     tip: string;
 }) {
     const cell = (bit: number, label: string) => {
         let on = 0;
         for (const modelName of models) {
-            for (const keyName of keyNames) {
-                if ((state.grants.get(grantKey(modelName, keyName)) ?? 0) & bit) on++;
-            }
+            if ((state.modelProtocols.get(modelName) ?? 0) & bit) on++;
         }
-        const total = models.length * keyNames.length;
+        const total = models.length;
         const value = total === 0 || on === 0 ? false : on === total ? true : 'indeterminate';
         return (
             <span className="flex w-7 justify-center">
-                <Checkbox checked={value} disabled={total === 0} aria-label={label} onCheckedChange={() => setState((prev) => {
-                    const grants = new Map(prev.grants);
+                <Checkbox checked={value} disabled={total === 0 || locked} aria-label={label} onCheckedChange={() => setState((prev) => {
+                    const modelProtocols = new Map(prev.modelProtocols);
                     const currentModels = new Set(prev.models);
-                    const currentKeys = new Set(prev.keys.map((key) => key.name));
                     for (const modelName of models) {
                         if (!currentModels.has(modelName)) continue;
-                        for (const keyName of keyNames) {
-                            if (!currentKeys.has(keyName)) continue;
-                            const mapKey = grantKey(modelName, keyName);
-                            const current = grants.get(mapKey) ?? 0;
-                            const protocols = value === true ? current & ~bit : current | bit;
-                            if (protocols === 0) grants.delete(mapKey);
-                            else grants.set(mapKey, protocols);
-                        }
+                        const current = modelProtocols.get(modelName) ?? 0;
+                        const protocols = value === true ? current & ~bit : current | bit;
+                        // 模型至少要保留一个协议位, 否则无法转发; 需先勾选新协议再取消旧协议。
+                        if (protocols !== 0) modelProtocols.set(modelName, protocols);
                     }
-                    return { ...prev, grants };
+                    return { ...prev, modelProtocols };
                 })} />
             </span>
         );
@@ -70,24 +64,25 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
     const [adding, setAdding] = useState('');
     const [search, setSearch] = useState('');
     const [keyFilters, setKeyFilters] = useState<Record<string, KeyFilter>>({});
+    const [keySearchOpen, setKeySearchOpen] = useState(new Set<string>());
     const keyNames = state.keys.map((key) => key.name);
     const term = search.trim().toLowerCase();
     const visibleModels = state.models.filter((model) => model.toLowerCase().includes(term));
     const allExpanded = visibleModels.length > 0 && visibleModels.every((model) => expanded.has(model));
-    const grantedCount = (model: string) => keyNames.filter((key) => (state.grants.get(grantKey(model, key)) ?? 0) !== 0).length;
+    const grantedCount = (model: string) => keyNames.filter((key) => state.grants.has(grantKey(model, key))).length;
 
-    const removeGrant = (modelName: string, keyName: string) => setState((prev) => {
-        const grants = new Map(prev.grants);
-        grants.delete(grantKey(modelName, keyName));
-        return { ...prev, grants };
+    const removeModel = (modelName: string) => setState((prev) => {
+        const modelProtocols = new Map(prev.modelProtocols);
+        modelProtocols.delete(modelName);
+        return {
+            ...prev,
+            models: prev.models.filter((model) => model !== modelName),
+            modelProtocols,
+            grants: new Set([...prev.grants].filter((mapKey) => mapKey.split('\0')[0] !== modelName)),
+        };
     });
-    const removeModel = (modelName: string) => setState((prev) => ({
-        ...prev,
-        models: prev.models.filter((model) => model !== modelName),
-        grants: new Map([...prev.grants].filter(([mapKey]) => mapKey.split('\0')[0] !== modelName)),
-    }));
 
-    // 每个启用凭据沿用自身已有协议并集；全禁用时仍可预先配置授权。
+    // 新模型默认 Responses 协议, 并授权给所有启用凭据; 全禁用时仍可预先配置授权。
     const addModel = () => {
         const name = adding.trim();
         if (!name || state.models.includes(name)) return;
@@ -95,13 +90,11 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
             if (prev.models.includes(name)) return prev;
             const enabledKeys = prev.keys.filter((key) => key.enabled);
             const targets = enabledKeys.length ? enabledKeys : prev.keys;
-            const grants = new Map(prev.grants);
-            for (const key of targets) {
-                let protocols = 0;
-                for (const model of prev.models) protocols |= prev.grants.get(grantKey(model, key.name)) ?? 0;
-                grants.set(grantKey(name, key.name), protocols || Protocol.OpenAIResponse);
-            }
-            return { ...prev, models: [...prev.models, name], grants };
+            const modelProtocols = new Map(prev.modelProtocols);
+            modelProtocols.set(name, prev.protocols !== 0 ? prev.protocols : Protocol.OpenAIResponse);
+            const grants = new Set(prev.grants);
+            for (const key of targets) grants.add(grantKey(name, key.name));
+            return { ...prev, models: [...prev.models, name], modelProtocols, grants };
         });
         setAdding('');
     };
@@ -128,9 +121,25 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                     <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
                     <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('modelSearch')} aria-label={t('modelSearch')} className="h-9 rounded-xl pl-8 text-xs" />
                 </div>
-                <div className="flex min-w-0 flex-1 items-center gap-1">
-                    <Input value={adding} onChange={(event) => setAdding(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addModel(); } }} placeholder={t('modelCustomPlaceholder')} aria-label={t('modelCustomPlaceholder')} className="h-9 min-w-0 flex-1 rounded-xl text-xs" />
-                    <IconButton onClick={addModel} disabled={!adding.trim() || state.models.includes(adding.trim())} className="size-9 shrink-0" tip={t('modelAdd')} aria-label={t('modelAdd')}><Plus className="size-4" /></IconButton>
+                <div className="flex h-9 min-w-0 flex-1 items-center gap-1 rounded-xl border border-input bg-background pl-3 pr-1 shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+                    <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+                    <input
+                        value={adding}
+                        onChange={(event) => setAdding(event.target.value)}
+                        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addModel(); } }}
+                        placeholder={t('modelCustomPlaceholder')}
+                        aria-label={t('modelCustomPlaceholder')}
+                        className="h-full min-w-0 flex-1 bg-transparent px-1 text-xs outline-none placeholder:text-muted-foreground"
+                    />
+                    <IconButton
+                        onClick={addModel}
+                        disabled={!adding.trim() || state.models.includes(adding.trim())}
+                        tip={t('modelAdd')}
+                        aria-label={t('modelAdd')}
+                        className={'size-7 shrink-0 rounded-lg ' + (adding.trim() && !state.models.includes(adding.trim()) ? 'bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground' : '')}
+                    >
+                        <Check className="size-4" />
+                    </IconButton>
                 </div>
             </div>
 
@@ -140,7 +149,7 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                         {allExpanded ? <ChevronsDownUp className="size-3.5" /> : <ChevronsUpDown className="size-3.5" />}
                     </IconButton>
                     <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">chat / response / message</span>
-                    <GrantCells state={state} setState={setState} models={visibleModels} keyNames={keyNames} remove={() => setState((prev) => ({ ...prev, models: [], grants: new Map() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
+                    <GrantCells state={state} setState={setState} models={visibleModels} locked={state.protocols !== 0} remove={() => setState((prev) => ({ ...prev, models: [], modelProtocols: new Map(), grants: new Set() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                     {visibleModels.length === 0 ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t(state.models.length ? 'modelNoMatches' : 'modelNoSelected')}</p> : visibleModels.map((modelName) => {
@@ -148,7 +157,7 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                         const granted = grantedCount(modelName);
                         const filter = keyFilters[modelName] ?? { mode: granted > 0 ? 'granted' : 'all', search: '' };
                         const visibleKeys = state.keys.filter((key) => {
-                            const hasGrant = (state.grants.get(grantKey(modelName, key.name)) ?? 0) !== 0;
+                            const hasGrant = state.grants.has(grantKey(modelName, key.name));
                             return (filter.mode === 'all' || (filter.mode === 'granted' ? hasGrant : !hasGrant))
                                 && key.name.toLowerCase().includes(filter.search.trim().toLowerCase());
                         });
@@ -160,31 +169,95 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                                         <span className="truncate text-sm">{modelName}</span>
                                         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{granted}/{keyNames.length}</span>
                                     </button>
-                                    <GrantCells state={state} setState={setState} models={[modelName]} keyNames={keyNames} remove={() => removeModel(modelName)} icon={Trash2} tip={t('modelRemove')} />
+                                    <GrantCells state={state} setState={setState} models={[modelName]} locked={state.protocols !== 0} remove={() => removeModel(modelName)} icon={Trash2} tip={t('modelRemove')} />
                                 </div>
                                 {isOpen && (
-                                    <>
-                                        <div className="flex flex-wrap items-center gap-2 bg-muted/20 py-1.5 pl-9 pr-3">
-                                            <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
+                                    <div className="border-t border-border/60 bg-muted/20">
+                                        <div className="grid grid-cols-1 gap-1.5 px-4 py-2 sm:grid-cols-2">
+                                            <div className="flex h-8 w-fit shrink-0 items-center gap-0.5 rounded-xl bg-muted/50 p-0.5 text-[11px] tabular-nums">
                                                 {(['granted', 'ungranted', 'all'] as const).map((mode) => (
-                                                    <button key={mode} type="button" aria-pressed={filter.mode === mode} onClick={() => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, mode } }))} className={filter.mode === mode ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}>
+                                                    <button key={mode} type="button" aria-pressed={filter.mode === mode} onClick={() => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, mode } }))} className={'h-7 rounded-lg px-2.5 transition-colors ' + (filter.mode === mode ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground')}>
                                                         {t(mode === 'granted' ? 'grantFilterGranted' : mode === 'ungranted' ? 'grantFilterUngranted' : 'grantFilterAll', { count: mode === 'granted' ? granted : mode === 'ungranted' ? keyNames.length - granted : keyNames.length })}
                                                     </button>
                                                 ))}
                                             </div>
-                                            <Input value={filter.search} onChange={(event) => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, search: event.target.value } }))} placeholder={t('grantKeySearch')} aria-label={t('grantKeySearch')} className="h-7 min-w-24 flex-1 rounded-lg text-xs" />
+                                            {keySearchOpen.has(modelName)
+                                                ? (
+                                                    <div className="relative min-w-0 flex-1">
+                                                        <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
+                                                        <Input
+                                                            autoFocus
+                                                            value={filter.search}
+                                                            onChange={(event) => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, search: event.target.value } }))}
+                                                            onBlur={() => {
+                                                                if (filter.search.trim()) return;
+                                                                setKeySearchOpen((prev) => {
+                                                                    const next = new Set(prev);
+                                                                    next.delete(modelName);
+                                                                    return next;
+                                                                });
+                                                            }}
+                                                            onKeyDown={(event) => {
+                                                                if (event.key !== 'Escape') return;
+                                                                setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, search: '' } }));
+                                                                setKeySearchOpen((prev) => {
+                                                                    const next = new Set(prev);
+                                                                    next.delete(modelName);
+                                                                    return next;
+                                                                });
+                                                                event.currentTarget.blur();
+                                                            }}
+                                                            placeholder={t('grantKeySearch')}
+                                                            aria-label={t('grantKeySearch')}
+                                                            className="h-8 rounded-xl pl-8 text-xs"
+                                                        />
+                                                    </div>
+                                                )
+                                                : (
+                                                    <div className="flex items-center justify-end">
+                                                        <IconButton
+                                                            onClick={() => setKeySearchOpen((prev) => new Set(prev).add(modelName))}
+                                                            className="size-8 shrink-0"
+                                                            tip={t('grantKeySearch')}
+                                                            aria-label={t('grantKeySearch')}
+                                                        >
+                                                            <Search className="size-4" />
+                                                        </IconButton>
+                                                    </div>
+                                                )}
                                         </div>
-                                        {visibleKeys.length === 0 && <p className="bg-muted/20 py-3 pl-9 text-xs text-muted-foreground">{t('keyNoMatches')}</p>}
-                                        {visibleKeys.map((key) => {
-                                            const protocols = state.grants.get(grantKey(modelName, key.name)) ?? 0;
-                                            return (
-                                                <div key={key.name} className={'flex items-center gap-1 bg-muted/20 py-1.5 pl-9 pr-3 ' + (protocols === 0 ? 'text-muted-foreground/60' : 'text-muted-foreground')}>
-                                                    <span className="min-w-0 flex-1 truncate text-xs">{key.name}</span>
-                                                    <GrantCells state={state} setState={setState} models={[modelName]} keyNames={[key.name]} remove={protocols ? () => removeGrant(modelName, key.name) : undefined} icon={Trash2} tip={t('grantRemove')} />
+                                        {visibleKeys.length === 0
+                                            ? <p className="px-4 pb-3 pt-1 text-center text-xs text-muted-foreground">{t('keyNoMatches')}</p>
+                                            : (
+                                                <div className="grid grid-cols-1 gap-1.5 px-4 pb-3 sm:grid-cols-2">
+                                                    {visibleKeys.map((key) => {
+                                                        const mapKey = grantKey(modelName, key.name);
+                                                        const hasGrant = state.grants.has(mapKey);
+                                                        return (
+                                                            <button
+                                                                key={key.name}
+                                                                type="button"
+                                                                role="checkbox"
+                                                                aria-checked={hasGrant}
+                                                                aria-label={t('grantToggle', { name: key.name })}
+                                                                onClick={() => setState((prev) => {
+                                                                    const grants = new Set(prev.grants);
+                                                                    if (grants.has(mapKey)) grants.delete(mapKey);
+                                                                    else grants.add(mapKey);
+                                                                    return { ...prev, grants };
+                                                                })}
+                                                                className={'flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ' + (hasGrant ? 'border-primary/25 bg-background text-foreground shadow-xs hover:border-primary/40' : 'border-dashed border-border/70 bg-transparent text-muted-foreground hover:border-solid hover:border-border hover:bg-background/70')}
+                                                            >
+                                                                <span aria-hidden className={'flex size-4 shrink-0 items-center justify-center rounded-[4px] border shadow-xs transition-colors ' + (hasGrant ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background dark:bg-input/30')}>
+                                                                    {hasGrant && <Check className="size-3.5" />}
+                                                                </span>
+                                                                <span className="min-w-0 flex-1 truncate">{key.name}</span>
+                                                            </button>
+                                                        );
+                                                    })}
                                                 </div>
-                                            );
-                                        })}
-                                    </>
+                                            )}
+                                    </div>
                                 )}
                             </div>
                         );

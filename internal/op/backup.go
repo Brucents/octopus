@@ -13,8 +13,9 @@ import (
 )
 
 // 渠道拆分为渠道, 凭据, 模型与渠道授权后导出结构变化, 版本随之递增;
-// 版本 5 起 api_keys.supported_models 由逗号分隔字符串改为 JSON 数组。
-const dbDumpVersion = 5
+// 版本 5 起 api_keys.supported_models 由逗号分隔字符串改为 JSON 数组;
+// 版本 6 起协议位由渠道模型持有, 渠道授权只保留模型与凭据的可用关系。
+const dbDumpVersion = 6
 
 // DBExportAll 导出完整数据库内容，包括所有统计数据。
 func DBExportAll(ctx context.Context) (*model.DBDump, error) {
@@ -90,6 +91,17 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 			return nil, fmt.Errorf("import channel %d: %w", dump.Channels[i].ID, err)
 		}
 		dump.Channels[i].ChannelConfig = config
+	}
+	declaredProtocols := make(map[int]model.Protocol, len(dump.Channels))
+	for _, channel := range dump.Channels {
+		if channel.Protocols != 0 {
+			declaredProtocols[channel.ID] = channel.Protocols
+		}
+	}
+	for i := range dump.ChannelModels {
+		if declared := declaredProtocols[dump.ChannelModels[i].ChannelID]; declared != 0 {
+			dump.ChannelModels[i].Protocols = declared
+		}
 	}
 	for i := range dump.Groups {
 		group := &dump.Groups[i]

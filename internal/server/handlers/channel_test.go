@@ -38,10 +38,10 @@ func setupChannelHealthDB(t *testing.T) *model.ChannelDetail {
 			{Name: "zulu", Key: "test-secret-zulu-0001", Enabled: true},
 			{Name: "alpha", Key: "test-secret-alpha-0002", Enabled: true},
 		},
-		Models: []string{"gpt-5"},
+		Models: []model.ChannelModelConfig{{Name: "gpt-5", Protocols: model.ProtocolOpenAIChatCompletion}},
 		Grants: []model.ChannelGrantConfig{
-			{ModelName: "gpt-5", KeyName: "zulu", Protocols: model.ProtocolOpenAIChatCompletion},
-			{ModelName: "gpt-5", KeyName: "alpha", Protocols: model.ProtocolOpenAIChatCompletion},
+			{ModelName: "gpt-5", KeyName: "zulu"},
+			{ModelName: "gpt-5", KeyName: "alpha"},
 		},
 	}, context.Background())
 	if err != nil {

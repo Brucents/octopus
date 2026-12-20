@@ -40,11 +40,11 @@ func setupForwardDB(t *testing.T) {
 
 func createForwardChannel(t *testing.T, name, baseURL string, keyCount int) *model.ChannelDetail {
 	t.Helper()
-	detail := &model.ChannelDetail{ChannelConfig: model.ChannelConfig{Name: name, Enabled: true, BaseURL: baseURL}, Models: []string{"gpt-5"}}
+	detail := &model.ChannelDetail{ChannelConfig: model.ChannelConfig{Name: name, Enabled: true, BaseURL: baseURL}, Models: []model.ChannelModelConfig{{Name: "gpt-5", Protocols: model.ProtocolOpenAIChatCompletion}}}
 	for i := 1; i <= keyCount; i++ {
 		keyName := fmt.Sprintf("key-%03d", i)
 		detail.Keys = append(detail.Keys, model.ChannelKeyConfig{Name: keyName, Key: "test-value-" + keyName, Enabled: true})
-		detail.Grants = append(detail.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: keyName, Protocols: model.ProtocolOpenAIChatCompletion})
+		detail.Grants = append(detail.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: keyName})
 	}
 	created, err := op.ChannelCreate(detail, context.Background())
 	if err != nil {

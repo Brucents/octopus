@@ -29,11 +29,10 @@ func (e *RequestError) Unwrap() error {
 }
 
 // Fetch 按渠道配置与凭据拉取上游模型列表, 并按渠道与全局过滤表达式筛选后返回。
-// 同时探测 OpenAI 与 Anthropic 两侧, 谁返回了哪些模型, 就给对应协议位打勾: 协议支持由探测结果决定, 无需用户声明。
-// OpenAI 侧记为 Responses 而不是 Chat: Chat Completions 已被官方标记弃用, 新渠道应默认走 Responses,
-// 仍需 Chat 的渠道由用户在界面上手动勾选。两侧的 /models 地址与认证形态不同, 故必须分别探测:
-// 单协议上游只有一侧会成功, "哪侧成功" 本身就是协议支持的证据。
-// 只有两侧都失败才算失败; 一侧失败属正常情况, 单协议上游本就只有一侧讲得通, 按成功那侧的结果返回。
+// 渠道未声明上游协议(Protocols 为 0)时同时探测 OpenAI 与 Anthropic 两侧, 谁返回了哪些模型, 就给对应协议位打勾:
+// OpenAI 侧记为 Responses 而不是 Chat (Chat Completions 已被官方标记弃用), Anthropic 侧记为 Messages。
+// 渠道声明了上游协议时以声明为准: 只探测声明涉及的协议侧, 且返回的模型统一取声明值, 不再按探测侧推断。
+// 单协议上游只有一侧会成功, "哪侧成功" 本身就是协议支持的证据; 只有被探测的侧全部失败才算失败。
 func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig, key, globalFilter string) ([]model.ChannelFetchModel, error) {
 	target := config
 	target.BaseURL = strings.TrimSpace(target.BaseURL)
@@ -43,23 +42,66 @@ func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig,
 		return nil, &RequestError{Err: fmt.Errorf("channel base url is required")}
 	}
 
+	allProtocols := model.ProtocolOpenAIChatCompletion | model.ProtocolOpenAIResponse | model.ProtocolAnthropicMessage
+	if target.Protocols&^allProtocols != 0 {
+		return nil, &RequestError{Err: fmt.Errorf("channel protocols %d contains undefined bits", target.Protocols)}
+	}
+	// 渠道声明了上游协议时以声明为准: 只探测声明涉及的协议侧, 模型协议位统一取声明值。
+	// 未声明时沿用探测推断: OpenAI 侧记为 Responses (Chat 已弃用), Anthropic 侧记为 Messages。
+	declared := target.Protocols
+	probeOpenAI := declared == 0 || declared&(model.ProtocolOpenAIChatCompletion|model.ProtocolOpenAIResponse) != 0
+	probeAnthropic := declared == 0 || declared&model.ProtocolAnthropicMessage != 0
+	openaiProtocol, anthropicProtocol := model.ProtocolOpenAIResponse, model.ProtocolAnthropicMessage
+	openaiPath := target.OpenAIResponsePath
+	if declared != 0 {
+		openaiProtocol, anthropicProtocol = declared, declared
+		// 只声明 Chat 时, /models 由 Chat 路径推导, 不再依赖 Responses 路径。
+		if declared&model.ProtocolOpenAIResponse == 0 {
+			openaiPath = target.OpenAIChatCompletionPath
+		}
+	}
+
 	var openaiModels, anthropicModels []string
 	var openaiErr, anthropicErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		openaiModels, openaiErr = fetchOpenAIModels(client, ctx, target, key, modelsURL(target.BaseURL, target.OpenAIResponsePath))
-	}()
-	go func() {
-		defer wg.Done()
-		anthropicModels, anthropicErr = fetchAnthropicModels(client, ctx, target, key, modelsURL(target.BaseURL, target.AnthropicMessagePath))
-	}()
+	attempted := 0
+	if probeOpenAI {
+		wg.Add(1)
+		attempted++
+		go func() {
+			defer wg.Done()
+			openaiModels, openaiErr = fetchOpenAIModels(client, ctx, target, key, modelsURL(target.BaseURL, openaiPath))
+		}()
+	}
+	if probeAnthropic {
+		wg.Add(1)
+		attempted++
+		go func() {
+			defer wg.Done()
+			anthropicModels, anthropicErr = fetchAnthropicModels(client, ctx, target, key, modelsURL(target.BaseURL, target.AnthropicMessagePath))
+		}()
+	}
 	wg.Wait()
 
-	if openaiErr != nil && anthropicErr != nil {
+	failed := 0
+	var errs []string
+	if probeOpenAI && openaiErr != nil {
+		failed++
+		errs = append(errs, fmt.Sprintf("openai: %v", openaiErr))
+	}
+	if probeAnthropic && anthropicErr != nil {
+		failed++
+		errs = append(errs, fmt.Sprintf("anthropic: %v", anthropicErr))
+	}
+	if attempted > 0 && failed == attempted {
 		// 上游鉴权失败或地址不通属于调用方配置问题, 交由调用方带回上游原文, 便于定位原因。
-		return nil, fmt.Errorf("openai: %v; anthropic: %v", openaiErr, anthropicErr)
+		return nil, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	if openaiErr != nil {
+		openaiModels = nil
+	}
+	if anthropicErr != nil {
+		anthropicModels = nil
 	}
 
 	var re, reGlobal *regexp2.Regexp
@@ -115,7 +157,7 @@ func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig,
 		if _, ok := protocolsByModel[name]; !ok {
 			order = append(order, name)
 		}
-		protocolsByModel[name] |= model.ProtocolOpenAIResponse
+		protocolsByModel[name] |= openaiProtocol
 	}
 	for _, name := range anthropicModels {
 		matched, err := matches(name)
@@ -128,7 +170,7 @@ func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig,
 		if _, ok := protocolsByModel[name]; !ok {
 			order = append(order, name)
 		}
-		protocolsByModel[name] |= model.ProtocolAnthropicMessage
+		protocolsByModel[name] |= anthropicProtocol
 	}
 
 	models := make([]model.ChannelFetchModel, 0, len(order))

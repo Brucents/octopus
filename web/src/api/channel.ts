@@ -4,7 +4,7 @@ import { channelStatsQueryOptions, modelListQueryOptions } from './queries';
 import { formatStatsMetrics, type StatsMetrics, type StatsMetricsFormatted } from './stats';
 
 // Protocol 是渠道支持的上游线协议位掩码，位值与后端 model.Protocol 一致，不可变更。
-// 一条授权可同时支持多个协议，按位或组合；1 << 0 由后端保留待用。
+// 一个模型可同时支持多个协议，按位或组合；1 << 0 由后端保留待用。
 export const Protocol = {
     OpenAIChatCompletion: 1 << 1,
     OpenAIResponse: 1 << 2,
@@ -59,14 +59,20 @@ export type ChannelKeyRuntime = {
     updated_at: number;
 };
 
-// ChannelGrant 是渠道内的一条上游授权：指定模型使用指定凭据时支持的协议集合，也是转发的最小单位。
+// ChannelModel 是渠道提供的一个上游模型及其支持的协议集合。
+// 协议端点是渠道商的属性，同一模型下不同凭据共享同一份协议位。
+export type ChannelModel = {
+    name: string;
+    protocols: number; // Protocol 位掩码。
+};
+
+// ChannelGrant 是渠道内的一条上游授权：指定模型可使用指定凭据，也是转发的最小单位。
 // 两侧按名称引用，读写同构：名称在渠道内唯一，新增的模型与凭据在后端同一事务内才分配主键，
 // 故提交侧只能按名称引用，读侧也随之给名称，页面无需在主键与名称之间翻译。
-// 授权本身没有启用状态: 不再授权即删掉该组合, 临时收回则停用凭据或摘掉协议位。
+// 授权本身没有启用状态: 不再授权即删掉该组合, 临时收回则停用凭据。
 export type ChannelGrant = {
     model_name: string;
     key_name: string;
-    protocols: number; // Protocol 位掩码。
 };
 
 // ChannelGrantCandidate 是分组页可选取的一条授权，字段与 GroupItem 的展示字段一一对应。
@@ -94,13 +100,14 @@ export type ChannelDetail = {
     id: number;
     name: string;
     dialect: Dialect;
+    protocols: number; // 渠道声明的上游协议位掩码；0 表示按探测结果自动决定，非 0 时渠道内所有模型统一以它为准。
     enabled: boolean;
     base_url: string; // 上游地址，各协议共用。
     openai_chat_completion_path: string;
     openai_response_path: string;
     anthropic_message_path: string;
     keys: ChannelKey[];
-    models: string[]; // 上游模型名称；模型除名称外没有界面用得上的字段。
+    models: ChannelModel[]; // 上游模型名称及其支持的协议。
     grants: ChannelGrant[];
     proxy: boolean;
     custom_header: CustomHeader[];
@@ -149,14 +156,15 @@ export type ChannelStatsFormatted = {
 // 渠道尚未保存时也可试拉，故随请求携带整份渠道配置：探测用的地址、协议路径、代理、Header 与过滤表达式
 // 必须和保存后生效的完全一致，直接给编辑态即可，探测用不上的字段后端忽略。
 // 名称可为空：探测常发生在渠道尚未命名时，后端只要求地址非空。
-// 不带协议：后端一次同时探 OpenAI 与 Anthropic 两侧，协议支持由各侧响应决定。
+// 不带协议：后端按渠道声明的上游协议探测对应侧；未声明时同时探 OpenAI 与 Anthropic 两侧。
 export type FetchModelRequest = {
     channel: Omit<ChannelDetail, 'id' | 'keys' | 'models' | 'grants'>;
     key: string;
 };
 
 // FetchModel 是探测到的单个上游模型及其支持的协议集合。
-// OpenAI 侧记为 Responses 而非 Chat：Chat Completions 已被官方标记弃用，需要 Chat 的渠道由用户手动勾选。
+// 渠道未声明上游协议时：OpenAI 侧记为 Responses 而非 Chat（Chat Completions 已被官方标记弃用），
+// Anthropic 侧记为 Messages；渠道声明了上游协议时统一返回声明值。
 export type FetchModel = {
     name: string;
     protocols: number; // Protocol 位掩码。
@@ -263,8 +271,8 @@ export function useChannelDetail(id?: number) {
  *   name: 'OpenAI',
  *   base_url: 'https://api.openai.com',
  *   keys: [{ id: 0, name: 'default', key: 'sk-xxx', enabled: true }],
- *   models: ['gpt-4o'],
- *   grants: [{ model_name: 'gpt-4o', key_name: 'default', protocols: Protocol.OpenAIResponse }],
+ *   models: [{ name: 'gpt-4o', protocols: Protocol.OpenAIResponse }],
+ *   grants: [{ model_name: 'gpt-4o', key_name: 'default' }],
  *   // ...其余配置字段
  * });
  */
@@ -285,7 +293,7 @@ export function useCreateChannel() {
 /**
  * 更新渠道 Hook；提交整份配置，整体替换。
  * keys、models 和 grants 提交即覆盖：未列出的凭据和模型会被删除并级联删除其授权。
- * grants 的 protocols 不能为 0 或含未定义位，名称也必须属于同一渠道，否则后端整单拒绝。
+ * models 的 protocols 不能为 0 或含未定义位，名称也必须属于同一渠道，否则后端整单拒绝。
  *
  * @example
  * const updateChannel = useUpdateChannel();

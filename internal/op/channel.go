@@ -110,7 +110,7 @@ func ChannelUpdate(detail *model.ChannelDetail, ctx context.Context) (*model.Cha
 		// 逐列点名而不整行覆盖: 全量提交下 enabled 置假与被清空的可选字段都必须落库, 按零值跳过会写不进去;
 		// 而统计列由转发累加, 不在提交范围内, 整行覆盖会把它抹回提交时的旧值。
 		if err := tx.Model(&model.Channel{}).Where("id = ?", detail.ID).
-			Select("name", "dialect", "enabled", "base_url",
+			Select("name", "dialect", "protocols", "enabled", "base_url",
 				"openai_chat_completion_path", "openai_response_path", "anthropic_message_path",
 				"proxy", "channel_proxy", "custom_header", "param_override", "match_regex").
 			Updates(&model.Channel{ChannelConfig: detail.ChannelConfig}).Error; err != nil {
@@ -162,6 +162,9 @@ func normalizeChannelConfig(config model.ChannelConfig) (model.ChannelConfig, er
 	if config.Dialect == "" {
 		config.Dialect = model.DialectGeneric
 	}
+	if config.Protocols&^definedProtocols != 0 {
+		return config, fmt.Errorf("channel protocols %d contains undefined bits", config.Protocols)
+	}
 	var err error
 	if config.OpenAIChatCompletionPath, err = normalizedPath(config.OpenAIChatCompletionPath, "/v1/chat/completions"); err != nil {
 		return config, err
@@ -192,6 +195,13 @@ func normalizeChannelDetail(detail *model.ChannelDetail) error {
 	}
 	detail.ChannelConfig = config
 
+	// 渠道声明的上游协议优先于单模型勾选: 声明非 0 时渠道内所有模型统一采用声明值。
+	if detail.Protocols != 0 {
+		for i := range detail.Models {
+			detail.Models[i].Protocols = detail.Protocols
+		}
+	}
+
 	for i := range detail.Keys {
 		detail.Keys[i].Name = strings.TrimSpace(detail.Keys[i].Name)
 		if detail.Keys[i].Name == "" {
@@ -201,9 +211,12 @@ func normalizeChannelDetail(detail *model.ChannelDetail) error {
 		detail.Keys[i].Key = strings.TrimSpace(detail.Keys[i].Key)
 	}
 	for i := range detail.Models {
-		detail.Models[i] = strings.TrimSpace(detail.Models[i])
-		if detail.Models[i] == "" {
+		detail.Models[i].Name = strings.TrimSpace(detail.Models[i].Name)
+		if detail.Models[i].Name == "" {
 			return fmt.Errorf("channel model name is required")
+		}
+		if detail.Models[i].Protocols == 0 || detail.Models[i].Protocols&^definedProtocols != 0 {
+			return fmt.Errorf("channel model %q protocols %d is empty or contains undefined bits", detail.Models[i].Name, detail.Models[i].Protocols)
 		}
 	}
 	for i := range detail.Grants {
@@ -370,8 +383,12 @@ func ChannelGrantGet(id int) (model.ChannelGrant, error) {
 	if !channelKey.Enabled {
 		return model.ChannelGrant{}, fmt.Errorf("channel key %d is disabled", channelKey.ID)
 	}
+	if channelModel.Protocols == 0 {
+		return model.ChannelGrant{}, fmt.Errorf("channel model %d supports no protocol", channelModel.ID)
+	}
 	grant.ChannelModel = &channelModel
 	grant.ChannelKey = &channelKey
+	grant.Protocols = channelModel.Protocols
 	return grant, nil
 }
 
@@ -398,7 +415,7 @@ func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 			ChannelName:    channel.Name,
 			ModelName:      channelModel.Name,
 			KeyName:        channelKey.Name,
-			Protocols:      grant.Protocols,
+			Protocols:      channelModel.Protocols,
 			Available:      channel.Enabled && channelKey.Enabled,
 		})
 	}
@@ -551,15 +568,15 @@ func channelDetail(channel model.Channel) model.ChannelDetail {
 	}
 	sort.Slice(detail.Keys, func(i, j int) bool { return detail.Keys[i].Name < detail.Keys[j].Name })
 
-	detail.Models = make([]string, 0)
+	detail.Models = make([]model.ChannelModelConfig, 0)
 	modelNameByID := make(map[int]string)
 	for _, channelModel := range channelModelCache.GetAll() {
 		if channelModel.ChannelID == channel.ID {
-			detail.Models = append(detail.Models, channelModel.Name)
+			detail.Models = append(detail.Models, model.ChannelModelConfig{Name: channelModel.Name, Protocols: channelModel.Protocols})
 			modelNameByID[channelModel.ID] = channelModel.Name
 		}
 	}
-	sort.Strings(detail.Models)
+	sort.Slice(detail.Models, func(i, j int) bool { return detail.Models[i].Name < detail.Models[j].Name })
 
 	// 授权按模型主键归属本渠道, 两侧主键在此翻译成名称。
 	grants := make([]model.ChannelGrantConfig, 0)
@@ -572,7 +589,7 @@ func channelDetail(channel model.Channel) model.ChannelDetail {
 		if !ok {
 			continue
 		}
-		grants = append(grants, model.ChannelGrantConfig{ModelName: modelName, KeyName: keyName, Protocols: grant.Protocols})
+		grants = append(grants, model.ChannelGrantConfig{ModelName: modelName, KeyName: keyName})
 	}
 	sort.Slice(grants, func(i, j int) bool {
 		if grants[i].ModelName != grants[j].ModelName {
@@ -663,9 +680,9 @@ func syncChannelKeys(tx *gorm.DB, channelID int, requested []model.ChannelKeyCon
 	return nil
 }
 
-// syncChannelModels 按提交的模型名称集合新增与删除渠道模型。
-// 模型在渠道内按名称唯一, 除名称外无可更新字段, 故提交侧直接给名称; 删除模型会级联删除其渠道授权。
-func syncChannelModels(tx *gorm.DB, channelID int, requested []string) error {
+// syncChannelModels 按提交的模型集合新增, 更新协议与删除渠道模型。
+// 模型在渠道内按名称唯一, 可更新字段仅有协议位; 删除模型会级联删除其渠道授权。
+func syncChannelModels(tx *gorm.DB, channelID int, requested []model.ChannelModelConfig) error {
 	var existing []model.ChannelModel
 	if err := tx.Where("channel_id = ?", channelID).Find(&existing).Error; err != nil {
 		return fmt.Errorf("failed to load channel models: %w", err)
@@ -675,11 +692,21 @@ func syncChannelModels(tx *gorm.DB, channelID int, requested []string) error {
 		existingByName[channelModel.Name] = channelModel
 	}
 	for _, requestedModel := range requested {
-		if _, ok := existingByName[requestedModel]; ok {
-			delete(existingByName, requestedModel)
+		if current, ok := existingByName[requestedModel.Name]; ok {
+			if current.Protocols != requestedModel.Protocols {
+				if err := tx.Model(&model.ChannelModel{}).Where("id = ?", current.ID).
+					Update("protocols", requestedModel.Protocols).Error; err != nil {
+					return fmt.Errorf("failed to update channel model: %w", err)
+				}
+			}
+			delete(existingByName, requestedModel.Name)
 			continue
 		}
-		if err := tx.Create(&model.ChannelModel{ChannelID: channelID, Name: requestedModel}).Error; err != nil {
+		if err := tx.Create(&model.ChannelModel{
+			ChannelID: channelID,
+			Name:      requestedModel.Name,
+			Protocols: requestedModel.Protocols,
+		}).Error; err != nil {
 			return fmt.Errorf("failed to create channel model: %w", err)
 		}
 	}
@@ -699,8 +726,8 @@ func syncChannelModels(tx *gorm.DB, channelID int, requested []string) error {
 	return nil
 }
 
-// syncChannelGrants 按提交的授权集合新增, 更新与删除渠道授权。
-// 授权以 (模型, 凭据) 组合唯一, 该组合作为匹配依据; 提交方按名称引用, 名称在此解析为本渠道的主键。
+// syncChannelGrants 按提交的授权集合新增与删除渠道授权。
+// 授权只表达模型与凭据的可用关系, 以 (模型, 凭据) 组合唯一; 提交方按名称引用, 名称在此解析为本渠道的主键。
 // 凭据与模型已在本事务内先行同步, 故新增的两者在此都能查到, 一次提交即可完成建模型与授权。
 func syncChannelGrants(tx *gorm.DB, channelID int, requested []model.ChannelGrantConfig) error {
 	var channelModels []model.ChannelModel
@@ -746,24 +773,14 @@ func syncChannelGrants(tx *gorm.DB, channelID int, requested []model.ChannelGran
 		if !ok {
 			return fmt.Errorf("channel key %q does not belong to channel %d", requestedGrant.KeyName, channelID)
 		}
-		if requestedGrant.Protocols == 0 || requestedGrant.Protocols&^definedProtocols != 0 {
-			return fmt.Errorf("channel grant protocols %d is empty or contains undefined bits", requestedGrant.Protocols)
-		}
 		key := grantKey{modelID, keyID}
-		if current, ok := existingByKey[key]; ok {
-			if current.Protocols != requestedGrant.Protocols {
-				if err := tx.Model(&model.ChannelGrant{}).Where("id = ?", current.ID).
-					Update("protocols", requestedGrant.Protocols).Error; err != nil {
-					return fmt.Errorf("failed to update channel grant: %w", err)
-				}
-			}
+		if _, ok := existingByKey[key]; ok {
 			delete(existingByKey, key)
 			continue
 		}
 		newGrant := model.ChannelGrant{
 			ChannelModelID: modelID,
 			ChannelKeyID:   keyID,
-			Protocols:      requestedGrant.Protocols,
 		}
 		if err := tx.Create(&newGrant).Error; err != nil {
 			return fmt.Errorf("failed to create channel grant: %w", err)

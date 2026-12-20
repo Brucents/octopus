@@ -33,9 +33,9 @@ export function FormKeys({ state, setState }: {
     const [imported, setImported] = useState<string[]>([]);
 
     const grantCounts = new Map(state.keys.map((key) => [key.name, 0]));
-    for (const [mapKey, protocols] of state.grants) {
+    for (const mapKey of state.grants) {
         const keyName = mapKey.split('\0')[1];
-        if (protocols && grantCounts.has(keyName)) grantCounts.set(keyName, (grantCounts.get(keyName) ?? 0) + 1);
+        if (grantCounts.has(keyName)) grantCounts.set(keyName, (grantCounts.get(keyName) ?? 0) + 1);
     }
     const enabledNames = state.keys.filter((key) => key.enabled && key.key.trim()).map((key) => key.name);
     const failedNames = state.keys.filter((key) => probeMap[key.name]?.status === 'failed' && key.key.trim()).map((key) => key.name);
@@ -61,14 +61,12 @@ export function FormKeys({ state, setState }: {
         if (name !== previous) renameProbeKey(previous, name);
         setState((prev) => {
             if (!prev.keys.some((key) => key.name === previous) || prev.keys.some((key) => key.name !== previous && key.name === name)) return prev;
-            const grants = new Map(prev.grants);
+            const grants = new Set(prev.grants);
             if (name !== previous) {
                 for (const model of prev.models) {
                     const oldKey = grantKey(model, previous);
-                    const protocols = grants.get(oldKey);
-                    if (protocols === undefined) continue;
-                    grants.delete(oldKey);
-                    grants.set(grantKey(model, name), protocols);
+                    if (!grants.delete(oldKey)) continue;
+                    grants.add(grantKey(model, name));
                 }
             }
             return { ...prev, keys: prev.keys.map((key) => key.name === previous ? { ...key, name, key: keyValue } : key), grants };
@@ -93,7 +91,7 @@ export function FormKeys({ state, setState }: {
         setState((prev) => ({
             ...prev,
             keys: prev.keys.filter((key) => !removed.has(key.name)),
-            grants: new Map([...prev.grants].filter(([mapKey]) => !removed.has(mapKey.split('\0')[1]))),
+            grants: new Set([...prev.grants].filter((mapKey) => !removed.has(mapKey.split('\0')[1]))),
         }));
         setSelected((prev) => new Set([...prev].filter((name) => !removed.has(name))));
         setImported((prev) => prev.filter((name) => !removed.has(name)));
@@ -204,7 +202,7 @@ export function FormKeys({ state, setState }: {
                         </div>
                     )}
                     {state.keys.length > 0 && (
-                        <div className="flex min-h-7 shrink-0 flex-wrap items-center gap-2 px-3 text-xs text-muted-foreground">
+                        <div className={'flex min-h-8 shrink-0 flex-wrap items-center gap-1 rounded-lg px-2 text-xs transition-colors ' + (selectedNames.length > 0 ? 'border border-border/60 bg-muted/40' : 'text-muted-foreground')}>
                             <Checkbox checked={allSelected || (selectedVisible > 0 ? 'indeterminate' : false)} disabled={!visibleKeys.length} aria-label={t('keySelectVisible')} onCheckedChange={() => setSelected((prev) => {
                                 const next = new Set(prev);
                                 for (const key of visibleKeys) { if (allSelected) next.delete(key.name); else next.add(key.name); }
@@ -212,12 +210,15 @@ export function FormKeys({ state, setState }: {
                             })} />
                             {selectedNames.length > 0 ? (
                                 <>
-                                    <span className="tabular-nums">{t('keySelected', { count: selectedNames.length })}</span>
-                                    <Button type="button" variant="ghost" onClick={() => setEnabled(selectedNames, true)} className="h-6 rounded-lg px-2 text-xs">{t('enabled')}</Button>
-                                    <Button type="button" variant="ghost" onClick={() => setEnabled(selectedNames, false)} className="h-6 rounded-lg px-2 text-xs">{t('keyDisable')}</Button>
-                                    <Button type="button" variant="ghost" onClick={() => remove(selectedNames)} className="h-6 rounded-lg px-2 text-xs text-destructive">{t('delete')}</Button>
+                                    <span className="ml-1 font-medium tabular-nums text-foreground">{t('keySelected', { count: selectedNames.length })}</span>
+                                    <div className="ml-auto flex items-center gap-0.5">
+                                        <Button type="button" variant="ghost" onClick={() => setEnabled(selectedNames, true)} className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-background hover:text-foreground">{t('enabled')}</Button>
+                                        <Button type="button" variant="ghost" onClick={() => setEnabled(selectedNames, false)} className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-background hover:text-foreground">{t('keyDisable')}</Button>
+                                        <span aria-hidden="true" className="mx-0.5 h-3 w-px bg-border" />
+                                        <Button type="button" variant="ghost" onClick={() => remove(selectedNames)} className="h-6 rounded-md px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive">{t('delete')}</Button>
+                                    </div>
                                 </>
-                            ) : <span>{t('keySelectVisible')}</span>}
+                            ) : <span className="ml-1">{t('keySelectVisible')}</span>}
                         </div>
                     )}
                     <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain">

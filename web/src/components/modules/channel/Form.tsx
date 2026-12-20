@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { ChevronLeft, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, HelpCircle, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslations } from 'use-intl';
 import {
+    Protocol,
     type ChannelDetail,
     useChannelDetail,
     useCreateChannel,
@@ -13,12 +14,15 @@ import { useMorphingDialog } from '@/components/ui/morphing-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { FormGrants } from './FormGrants';
 import { FormKeys } from './FormKeys';
 import { IconButton } from '@/components/common/IconButton';
 import { useSettingStore } from '@/stores/setting';
 import {
+    channelFormHeight,
     emptyFormState,
     fromChannel,
     toChannelDetail,
@@ -41,7 +45,7 @@ export function ChannelForm({ channelId, onBack }: {
     }
     if (!detail) {
         return (
-            <div className="flex items-center justify-center h-[min(29rem,calc(100vh-10rem))]">
+            <div className={`flex items-center justify-center ${channelFormHeight}`}>
                 <p className="text-sm text-muted-foreground">
                     {isError ? t('detailFailed') : isPending ? t('detailLoading') : null}
                 </p>
@@ -73,7 +77,8 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
             .every((path) => path === '' || path.startsWith('/'))
         && state.keys.length > 0
         && state.keys.every((k) => k.key.trim() !== '')
-        && state.models.length > 0;
+        && state.models.length > 0
+        && state.models.every((name) => (state.modelProtocols.get(name) ?? 0) !== 0);
 
     const steps: { id: StepID; label: string }[] = [
         ...(channel ? [] : [{ id: 'preset' as StepID, label: t('stepPreset') }]),
@@ -96,6 +101,24 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
         setStep('connection');
     };
 
+    // 上游协议声明改变时同步模型协议位: 声明非 0 时所有模型统一采用声明值；切回自动时保留当前值。
+    const changeProtocols = (protocols: number) => setState((prev) => {
+        const modelProtocols = new Map(prev.modelProtocols);
+        if (protocols !== 0) for (const model of prev.models) modelProtocols.set(model, protocols);
+        return { ...prev, protocols, modelProtocols };
+    });
+
+    const protocolOptions = [
+        { value: 0, label: t('upstreamProtocolAuto') },
+        { value: Protocol.OpenAIChatCompletion, label: t('protocolChat') },
+        { value: Protocol.OpenAIResponse, label: t('protocolResponse') },
+        { value: Protocol.AnthropicMessage, label: t('protocolMessage') },
+        { value: Protocol.OpenAIChatCompletion | Protocol.OpenAIResponse, label: `${t('protocolChat')} + ${t('protocolResponse')}` },
+        { value: Protocol.OpenAIChatCompletion | Protocol.AnthropicMessage, label: `${t('protocolChat')} + ${t('protocolMessage')}` },
+        { value: Protocol.OpenAIResponse | Protocol.AnthropicMessage, label: `${t('protocolResponse')} + ${t('protocolMessage')}` },
+        { value: Protocol.OpenAIChatCompletion | Protocol.OpenAIResponse | Protocol.AnthropicMessage, label: `${t('protocolChat')} + ${t('protocolResponse')} + ${t('protocolMessage')}` },
+    ];
+
     // 新建与编辑都一趟完成且都提交整份配置: 授权按名称引用, 与凭据和模型在同一次请求里原子生效。
     const submit = (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -115,12 +138,12 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
     };
 
     // 表单高度固定, 否则切换步骤时弹窗会随内容高度跳动; 内容更高的步骤由步骤区内部滚动消化。
-    // 29rem 是连接页恰好铺满所需: 首行留白 8px + 五个字段组 290px + 五道间距 80px + 开关行 20px + 底部按钮 52px。
     // 各步骤首行统一落在同一水平线: connection 与 advanced 的首行是无边框文案, 补 8px 才能与步骤导航的按钮文案对齐;
     // keys 与 grants 的首行是 36px 控件行, 文案居中后天然齐平, 无需补白。步骤区自带 4px 内边距供焦点环显示。
+    // 高度与编辑弹窗外层共用 channelFormHeight, 两处不能各写一份, 否则底部按钮会被外框裁掉。
     // calc 一项夹住矮屏, 弹窗不提供滚动, 内容超出视口时底部按钮会点不到。详情视图取同一高度以对齐尺寸。
     return (
-        <form onSubmit={submit} className="flex flex-col md:flex-row gap-6 h-[min(29rem,calc(100vh-10rem))]">
+        <form onSubmit={submit} className={`flex flex-col md:flex-row gap-6 ${channelFormHeight}`}>
             <nav className="md:w-28 shrink-0 flex md:flex-col gap-1 overflow-x-auto pt-1">
                 {steps.map((s) => (
                     <button
@@ -190,22 +213,58 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
                                     required
                                 />
                             </div>
-                            {([
-                                ['openai_chat_completion_path', 'OpenAI Chat'],
-                                ['openai_response_path', 'OpenAI Responses'],
-                                ['anthropic_message_path', 'Anthropic'],
-                            ] as const).map(([field, label]) => (
-                                <div key={field} className="space-y-2">
-                                    <Label htmlFor={`${idPrefix}-${field}`}>{label}</Label>
-                                    <Input
-                                        id={`${idPrefix}-${field}`}
-                                        value={state[field]}
-                                        onChange={(e) => setState({ ...state, [field]: e.target.value })}
-                                        aria-invalid={state[field] !== '' && !state[field].startsWith('/')}
-                                        className="rounded-xl font-mono text-sm"
-                                    />
+                            <div className="space-y-2">
+                                <div className="flex items-center gap-1.5">
+                                    <Label htmlFor={`${idPrefix}-protocols`}>{t('upstreamProtocol')}</Label>
+                                    <Tooltip>
+                                        <TooltipTrigger asChild>
+                                            <button
+                                                type="button"
+                                                aria-label={t('upstreamProtocolHint')}
+                                                className="inline-flex shrink-0 cursor-help items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+                                            >
+                                                <HelpCircle className="size-3.5" />
+                                            </button>
+                                        </TooltipTrigger>
+                                        <TooltipContent side="top" className="max-w-72">
+                                            {t('upstreamProtocolHint')}
+                                        </TooltipContent>
+                                    </Tooltip>
                                 </div>
-                            ))}
+                                <Select value={String(state.protocols)} onValueChange={(value) => changeProtocols(Number(value))}>
+                                    <SelectTrigger id={`${idPrefix}-protocols`} className="w-full rounded-xl">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {protocolOptions.map((option) => (
+                                            <SelectItem key={option.value} value={String(option.value)}>{option.label}</SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            <div className="space-y-2.5 rounded-xl border border-border/50 bg-muted/30 p-3">
+                                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                                    <span className="font-medium text-foreground">{t('protocolPaths')}</span>
+                                    <span className="mx-1.5 opacity-50">·</span>
+                                    {t('protocolPathsHint')}
+                                </p>
+                                {([
+                                    ['openai_chat_completion_path', 'OpenAI Chat'],
+                                    ['openai_response_path', 'OpenAI Responses'],
+                                    ['anthropic_message_path', 'Anthropic'],
+                                ] as const).map(([field, label]) => (
+                                    <div key={field} className="space-y-1">
+                                        <Label htmlFor={`${idPrefix}-${field}`} className="text-[11px] font-normal text-muted-foreground">{label}</Label>
+                                        <Input
+                                            id={`${idPrefix}-${field}`}
+                                            value={state[field]}
+                                            onChange={(e) => setState({ ...state, [field]: e.target.value })}
+                                            aria-invalid={state[field] !== '' && !state[field].startsWith('/')}
+                                            className="h-8 rounded-lg bg-background font-mono text-xs dark:bg-background md:text-xs"
+                                        />
+                                    </div>
+                                ))}
+                            </div>
                             <div className="flex flex-wrap items-center gap-6">
                                 {([['enabled', t('enabled')], ['proxy', t('proxy')]] as const).map(([field, label]) => (
                                     <label key={field} className="flex items-center gap-2 cursor-pointer">

@@ -71,13 +71,15 @@ export function useModelProbe(enabled = true) {
                 if (controller.signal.aborted || task.invalidated || !prev.keys.some((current) =>
                     current.id === key.id && current.name === key.name && current.key === key.key)) return prev;
                 const models = new Set(prev.models);
-                const grants = new Map(prev.grants);
+                const modelProtocols = new Map(prev.modelProtocols);
+                const grants = new Set(prev.grants);
                 for (const { name, protocols } of fetched) {
                     models.add(name);
-                    const mapKey = grantKey(name, key.name);
-                    grants.set(mapKey, (grants.get(mapKey) ?? 0) | protocols);
+                    // 渠道声明了上游协议时以声明值为准，不保留旧协议位；未声明时才把探测位并入已有位。
+                    modelProtocols.set(name, state.protocols !== 0 ? protocols : (modelProtocols.get(name) ?? 0) | protocols);
+                    grants.add(grantKey(name, key.name));
                 }
-                return { ...prev, models: [...models], grants };
+                return { ...prev, models: [...models], modelProtocols, grants };
             });
             setProbeMap((prev) => task.invalidated ? prev : { ...prev, [key.name]: { status: 'ok', count: fetched.length } });
             return { status: 'ok' as const, count: fetched.length };

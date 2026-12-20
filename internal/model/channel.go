@@ -28,6 +28,7 @@ const (
 type ChannelConfig struct {
 	Name                     string         `json:"name" gorm:"unique;not null"`                                                                        // 渠道名称。
 	Dialect                  Dialect        `json:"dialect" gorm:"not null;default:generic"`                                                            // 上游方言, 决定出站转换器的厂商特化配置。
+	Protocols                Protocol       `json:"protocols" gorm:"not null;default:0"`                                                                // 渠道声明的上游协议位掩码; 0 表示按探测结果自动决定, 非 0 时渠道内所有模型统一以它为准。
 	Enabled                  bool           `json:"enabled" gorm:"default:true"`                                                                        // 渠道是否可用。
 	BaseURL                  string         `json:"base_url"`                                                                                           // 上游地址, 各协议共用。
 	OpenAIChatCompletionPath string         `json:"openai_chat_completion_path" gorm:"column:openai_chat_completion_path;default:/v1/chat/completions"` // OpenAI Chat Completions 请求路径; 留空由后端填默认路径。
@@ -67,22 +68,25 @@ type ChannelKey struct {
 }
 
 // 渠道提供的单个上游模型。
+// 协议端点是渠道与模型的属性: 同一渠道商的同一模型在哪些协议路径上可用是固定的, 与使用哪把凭据无关。
 type ChannelModel struct {
-	ID           int    `json:"id" gorm:"primaryKey"`                                      // 渠道模型主键。
-	ChannelID    int    `json:"channel_id" gorm:"not null;index:idx_channel_model,unique"` // 所属渠道 ID。
-	Name         string `json:"name" gorm:"not null;index:idx_channel_model,unique"`       // 上游模型名称。
-	StatsMetrics        // 该模型自身的累计统计。
+	ID           int      `json:"id" gorm:"primaryKey"`                                      // 渠道模型主键。
+	ChannelID    int      `json:"channel_id" gorm:"not null;index:idx_channel_model,unique"` // 所属渠道 ID。
+	Name         string   `json:"name" gorm:"not null;index:idx_channel_model,unique"`       // 上游模型名称。
+	Protocols    Protocol `json:"protocols" gorm:"not null;default:0"`                       // 该模型支持的协议位掩码。
+	StatsMetrics          // 该模型自身的累计统计。
 }
 
-// 渠道内的一条上游授权: 指定模型使用指定凭据时支持的协议集合, 也是转发的最小单位。
-// 上游按凭据分组授权模型, 且同一凭据下不同模型可能位于不同协议的端点, 故协议归属于模型与凭据的组合。
+// 渠道内的一条上游授权: 指定模型可使用指定凭据, 也是转发与分组的最小单位。
+// 授权只表达可用性; 该模型支持哪些协议由 ChannelModel.Protocols 统一决定。
 type ChannelGrant struct {
 	ID             int           `json:"id" gorm:"primaryKey"`                                                                               // 授权主键。
 	ChannelModelID int           `json:"channel_model_id" gorm:"not null;index:idx_channel_grant,unique"`                                    // 渠道模型 ID。
 	ChannelModel   *ChannelModel `json:"channel_model,omitempty" gorm:"foreignKey:ChannelModelID;references:ID;constraint:OnDelete:CASCADE"` // 授权引用的渠道模型。
 	ChannelKeyID   int           `json:"channel_key_id" gorm:"not null;index:idx_channel_grant,unique"`                                      // 凭据 ID。
 	ChannelKey     *ChannelKey   `json:"channel_key,omitempty" gorm:"foreignKey:ChannelKeyID;references:ID;constraint:OnDelete:CASCADE"`     // 授权引用的凭据。
-	Protocols      Protocol      `json:"protocols" gorm:"not null"`                                                                          // 该组合支持的协议位掩码。
+	// 运行时从所属模型补齐的协议位, 不落库; 转发入口只需拿到授权即可直接使用。
+	Protocols Protocol `json:"-" gorm:"-"`
 }
 
 // 渠道读写副本: 编辑表单的完整形状, 读取与提交同构。
@@ -93,17 +97,22 @@ type ChannelDetail struct {
 	ID            int                  `json:"id"` // 渠道主键; 创建时提交 0, 由数据库分配。
 	ChannelConfig                      // 渠道自身的可编辑配置。
 	Keys          []ChannelKeyConfig   `json:"keys"`   // 渠道下的上游凭据。
-	Models        []string             `json:"models"` // 渠道提供的上游模型名称。
+	Models        []ChannelModelConfig `json:"models"` // 渠道提供的上游模型及其协议。
 	Grants        []ChannelGrantConfig `json:"grants"` // 渠道下的授权。
+}
+
+// 渠道模型的可编辑形状; 按名称引用, 协议随模型提交。
+type ChannelModelConfig struct {
+	Name      string   `json:"name"`      // 渠道模型名称。
+	Protocols Protocol `json:"protocols"` // 该模型支持的协议位掩码。
 }
 
 // 渠道授权的可编辑形状, 两侧按名称引用。
 // 名称在渠道内唯一, 本就是模型与凭据的匹配依据; 而新增的模型与凭据在同一事务内才分配主键,
 // 提交方拿不到, 无法在一次请求里既建模型又给它授权。读写用同一种寻址, 界面无需在主键与名称之间翻译。
 type ChannelGrantConfig struct {
-	ModelName string   `json:"model_name"` // 渠道模型名称。
-	KeyName   string   `json:"key_name"`   // 渠道凭据名称。
-	Protocols Protocol `json:"protocols"`  // 该组合支持的协议位掩码。
+	ModelName string `json:"model_name"` // 渠道模型名称。
+	KeyName   string `json:"key_name"`   // 渠道凭据名称。
 }
 
 // 渠道及其模型的累计统计, 自带展示所需的名称与启停状态。
@@ -136,7 +145,7 @@ type ChannelGrantCandidate struct {
 	ChannelName    string   `json:"channel_name"`     // 授权所属渠道名称。
 	ModelName      string   `json:"model_name"`       // 授权引用的上游模型名称。
 	KeyName        string   `json:"key_name"`         // 授权引用的凭据名称。
-	Protocols      Protocol `json:"protocols"`        // 授权支持的协议位掩码。
+	Protocols      Protocol `json:"protocols"`        // 模型支持的协议位掩码, 由所属渠道模型带出。
 	Available      bool     `json:"available"`        // 渠道与凭据均启用且模型, 凭据均存在时为真。
 }
 

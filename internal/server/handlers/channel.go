@@ -229,10 +229,11 @@ func deleteChannel(c *gin.Context) {
 }
 
 // addChannelModelPrices 为渠道模型匹配校准价格，并批量写入尚不存在的价格记录。
-func addChannelModelPrices(modelNames []string, ctx context.Context) error {
-	seen := make(map[string]struct{}, len(modelNames))
-	llmInfos := make([]model.LLMInfo, 0, len(modelNames))
-	for _, modelName := range modelNames {
+func addChannelModelPrices(models []model.ChannelModelConfig, ctx context.Context) error {
+	seen := make(map[string]struct{}, len(models))
+	llmInfos := make([]model.LLMInfo, 0, len(models))
+	for _, channelModel := range models {
+		modelName := channelModel.Name
 		modelName = strings.ToLower(modelName)
 		if _, ok := seen[modelName]; ok {
 			continue

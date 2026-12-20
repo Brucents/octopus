@@ -570,12 +570,20 @@
             "grantExpandAll": "全部展開",
             "grantCollapseAll": "全部折疊",
             "modelAdd": "新增",
-            "modelCustomPlaceholder": "模型名稱",
+            "modelCustomPlaceholder": "輸入自訂模型名稱",
             "modelRefresh": "拉取",
             "modelNoSelected": "暫無模型",
             "modelRefreshSuccess": "已拉取 {count} 個模型",
             "modelRefreshFailed": "拉取失敗",
             "modelRefreshEmpty": "未取得模型",
+            "upstreamProtocol": "上游協議",
+            "upstreamProtocolAuto": "自動探測",
+            "upstreamProtocolHint": "自動探測依介面結果決定；指定後通道內所有模型統一使用該協議，優先於探測結果",
+            "protocolChat": "OpenAI Chat",
+            "protocolResponse": "OpenAI Responses",
+            "protocolMessage": "Anthropic Messages",
+            "protocolPaths": "協議路徑",
+            "protocolPathsHint": "留空使用預設路徑，拉取與轉發都依此拼接",
             "channelProxy": "通道代理",
             "matchRegex": "匹配正則",
             "paramOverride": "參數覆寫",
@@ -624,7 +632,8 @@
             "grantFilterGranted": "已授權 ({count})",
             "grantFilterUngranted": "未授權 ({count})",
             "grantFilterAll": "全部 ({count})",
-            "grantKeySearch": "搜尋憑證名稱"
+            "grantKeySearch": "搜尋憑證名稱",
+            "grantToggle": "授權憑證 {name}"
         }
     }
 }

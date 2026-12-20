@@ -11,6 +11,7 @@ import { type ChannelStatsFormatted, useEnableChannel } from '@/api/channel';
 import { usePageActionsStore } from '@/components/common/PageActions';
 import { ChannelStats } from './Stats';
 import { ChannelForm } from './Form';
+import { channelFormHeight } from './state';
 import { useTranslations } from 'use-intl';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { Switch } from '@/components/ui/switch';
@@ -134,13 +135,13 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
             <MorphingDialogContainer>
                 <MorphingDialogContent
                     dismissOnClickOutside={!openInEditing}
-                    className="relative w-full md:max-w-3xl h-fit bg-card text-card-foreground p-4 rounded-3xl overflow-hidden"
+                    className="relative w-full md:max-w-[48rem] h-fit bg-card text-card-foreground p-4 rounded-3xl overflow-hidden"
                 >
                     {/* 高度固定在外层, 与表单自带的高度取同一值: 切换时两者同高, 弹窗才不会随内容缩放。
                         两个视图绝对定位重叠, 退场与入场同时进行: 串行会在两段动画之间留出谁都不在的空档。
                         重叠期间旧视图 pointer-events-none, 否则正在淡出的那份还能挡住点击。
                         位移方向表达前进与后退: 进编辑时表单自右侧推入, 返回统计时反向。 */}
-                    <MorphingDialogDescription className="relative h-[min(29rem,calc(100vh-10rem))]">
+                    <MorphingDialogDescription className={`relative ${channelFormHeight}`}>
                         <AnimatePresence initial={false}>
                             {openInEditing ? (
                                 <motion.div

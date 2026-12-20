@@ -570,12 +570,20 @@
             "grantExpandAll": "Expand all",
             "grantCollapseAll": "Collapse all",
             "modelAdd": "Add",
-            "modelCustomPlaceholder": "Model name",
+            "modelCustomPlaceholder": "Enter custom model name",
             "modelRefresh": "Fetch",
             "modelNoSelected": "No models",
             "modelRefreshSuccess": "Fetched {count} models",
             "modelRefreshFailed": "Fetch failed",
             "modelRefreshEmpty": "No models returned",
+            "upstreamProtocol": "Upstream protocol",
+            "upstreamProtocolAuto": "Auto-detect",
+            "upstreamProtocolHint": "Auto-detect follows probe results; once set, all models in this channel use the chosen protocol and take precedence over probes",
+            "protocolChat": "OpenAI Chat",
+            "protocolResponse": "OpenAI Responses",
+            "protocolMessage": "Anthropic Messages",
+            "protocolPaths": "Protocol paths",
+            "protocolPathsHint": "Empty fields use defaults; probes and relay use these paths",
             "channelProxy": "Channel proxy",
             "matchRegex": "Match regex",
             "paramOverride": "Param override",
@@ -624,7 +632,8 @@
             "grantFilterGranted": "Granted ({count})",
             "grantFilterUngranted": "Ungranted ({count})",
             "grantFilterAll": "All ({count})",
-            "grantKeySearch": "Search credential names"
+            "grantKeySearch": "Search credential names",
+            "grantToggle": "Grant credential {name}"
         }
     }
 }

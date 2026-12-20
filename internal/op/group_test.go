@@ -33,10 +33,10 @@ func setupGroupDB(t *testing.T) {
 
 func createGroupTestChannel(t *testing.T, name string, keyNames ...string) *model.ChannelDetail {
 	t.Helper()
-	detail := &model.ChannelDetail{ChannelConfig: model.ChannelConfig{Name: name, Enabled: true, BaseURL: "https://upstream.invalid"}, Models: []string{"gpt-5"}}
+	detail := &model.ChannelDetail{ChannelConfig: model.ChannelConfig{Name: name, Enabled: true, BaseURL: "https://upstream.invalid"}, Models: []model.ChannelModelConfig{{Name: "gpt-5", Protocols: model.ProtocolOpenAIChatCompletion}}}
 	for _, keyName := range keyNames {
 		detail.Keys = append(detail.Keys, model.ChannelKeyConfig{Name: keyName, Key: "test-value-" + keyName, Enabled: true})
-		detail.Grants = append(detail.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: keyName, Protocols: model.ProtocolOpenAIChatCompletion})
+		detail.Grants = append(detail.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: keyName})
 	}
 	created, err := ChannelCreate(detail, context.Background())
 	if err != nil {
@@ -136,7 +136,7 @@ func TestAutomaticKeysAppendInsideExistingNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.Keys = append(first.Keys, model.ChannelKeyConfig{Name: "key-2", Key: "test-value-key-2", Enabled: true})
-	first.Grants = append(first.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: "key-2", Protocols: model.ProtocolOpenAIChatCompletion})
+	first.Grants = append(first.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: "key-2"})
 	if _, err := ChannelUpdate(first, context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestGroupRemoveItemsAtomicExclusions(t *testing.T) {
 	}
 	// 删除请求仍用旧快照的成员 ID；同期新增的其他节点 Key 必须保留。
 	second.Keys = append(second.Keys, model.ChannelKeyConfig{Name: "new-backup", Key: "test-new-backup", Enabled: true})
-	second.Grants = append(second.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: "new-backup", Protocols: model.ProtocolOpenAIChatCompletion})
+	second.Grants = append(second.Grants, model.ChannelGrantConfig{ModelName: "gpt-5", KeyName: "new-backup"})
 	if _, err := ChannelUpdate(second, context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestGroupAutoMigrateAddsNonNullStrategyWithDefault(t *testing.T) {
 	}
 }
 
-func TestBackupVersion5AcceptsLegacyGroupConfig(t *testing.T) {
+func TestBackupVersionAcceptsLegacyGroupConfig(t *testing.T) {
 	setupGroupDB(t)
 	var dump model.DBDump
 	legacy := fmt.Sprintf(`{"version":%d,"groups":[{"id":42,"name":"legacy-import","mode":"manual","relay_config":{"member_max_attempts":2}}]}`, dbDumpVersion)
@@ -406,7 +406,7 @@ func TestBackupVersion5AcceptsLegacyGroupConfig(t *testing.T) {
 		t.Fatalf("legacy backup normalization failed: %+v, %v", group, err)
 	}
 	exported, err := DBExportAll(context.Background())
-	if err != nil || exported.Version != 5 {
+	if err != nil || exported.Version != dbDumpVersion {
 		t.Fatalf("backup version changed: %+v, %v", exported, err)
 	}
 }

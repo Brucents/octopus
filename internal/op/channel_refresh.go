@@ -27,12 +27,12 @@ func notifyChannelModelsRefreshed() {
 
 // 定时刷新时单个凭据拉取到的模型结果。
 type ChannelKeyModelUpdate struct {
-	KeyID  int                      // 拉取时使用的凭据主键。
-	Key    string                   // 拉取时使用的凭据值, 应用前据此确认凭据未被修改。
+	KeyID  int                       // 拉取时使用的凭据主键。
+	Key    string                    // 拉取时使用的凭据值, 应用前据此确认凭据未被修改。
 	Models []model.ChannelFetchModel // 上游返回且通过过滤的模型及协议位。
 }
 
-// ApplyChannelModelRefresh 把一次定时拉取的模型结果合并进渠道: 新增缺失模型, 更新已有授权协议位。
+// ApplyChannelModelRefresh 把一次定时拉取的模型结果合并进渠道: 新增缺失模型与授权, 更新已有模型协议位。
 // 拉取发生在锁外, 应用前重新核对渠道配置与凭据仍与快照一致, 避免把过期结果写入刚编辑过的渠道。
 // 与界面手动探测一致只合并不删除, 手动保留的模型与授权不会被上游列表变动抹掉。
 func ApplyChannelModelRefresh(ctx context.Context, channelID int, config model.ChannelConfig, updates []ChannelKeyModelUpdate) ([]string, bool, error) {
@@ -63,7 +63,7 @@ func ApplyChannelModelRefresh(ctx context.Context, channelID int, config model.C
 	changed := false
 	if err := db.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		newModels, changed, err = mergeChannelModels(tx, channelID, validUpdates)
+		newModels, changed, err = mergeChannelModels(tx, channelID, channel.Protocols, validUpdates)
 		if err != nil {
 			return err
 		}
@@ -91,7 +91,7 @@ func ApplyChannelModelRefresh(ctx context.Context, channelID int, config model.C
 	return newModels, true, nil
 }
 
-func mergeChannelModels(tx *gorm.DB, channelID int, updates []ChannelKeyModelUpdate) ([]string, bool, error) {
+func mergeChannelModels(tx *gorm.DB, channelID int, declared model.Protocol, updates []ChannelKeyModelUpdate) ([]string, bool, error) {
 	var existingModels []model.ChannelModel
 	if err := tx.Where("channel_id = ?", channelID).Find(&existingModels).Error; err != nil {
 		return nil, false, fmt.Errorf("failed to load channel models: %w", err)
@@ -117,35 +117,46 @@ func mergeChannelModels(tx *gorm.DB, channelID int, updates []ChannelKeyModelUpd
 			if fetched.Protocols == 0 {
 				continue
 			}
+			// 渠道声明了上游协议时以声明为准, 已有模型也统一改回声明值; 未声明时只做并集, 保留用户手动勾选的位。
+			protocols := fetched.Protocols
+			if declared != 0 {
+				protocols = declared
+			}
 			channelModel, ok := modelByName[fetched.Name]
 			if !ok {
-				channelModel = model.ChannelModel{ChannelID: channelID, Name: fetched.Name}
+				channelModel = model.ChannelModel{
+					ChannelID: channelID,
+					Name:      fetched.Name,
+					Protocols: protocols,
+				}
 				if err := tx.Create(&channelModel).Error; err != nil {
 					return nil, false, fmt.Errorf("failed to create channel model: %w", err)
 				}
 				modelByName[fetched.Name] = channelModel
 				newModels = append(newModels, fetched.Name)
 				changed = true
-			}
-
-			if grant, ok := grantByModelID[channelModel.ID]; ok {
-				protocols := grant.Protocols | fetched.Protocols
-				if protocols != grant.Protocols {
-					if err := tx.Model(&model.ChannelGrant{}).Where("id = ?", grant.ID).
-						Update("protocols", protocols).Error; err != nil {
-						return nil, false, fmt.Errorf("failed to update channel grant: %w", err)
+			} else {
+				merged := channelModel.Protocols | protocols
+				if declared != 0 {
+					merged = declared
+				}
+				if merged != channelModel.Protocols {
+					if err := tx.Model(&model.ChannelModel{}).Where("id = ?", channelModel.ID).
+						Update("protocols", merged).Error; err != nil {
+						return nil, false, fmt.Errorf("failed to update channel model: %w", err)
 					}
-					grant.Protocols = protocols
-					grantByModelID[channelModel.ID] = grant
+					channelModel.Protocols = merged
+					modelByName[fetched.Name] = channelModel
 					changed = true
 				}
-				continue
 			}
 
+			if _, ok := grantByModelID[channelModel.ID]; ok {
+				continue
+			}
 			grant := model.ChannelGrant{
 				ChannelModelID: channelModel.ID,
 				ChannelKeyID:   update.KeyID,
-				Protocols:      fetched.Protocols,
 			}
 			if err := tx.Create(&grant).Error; err != nil {
 				return nil, false, fmt.Errorf("failed to create channel grant: %w", err)
