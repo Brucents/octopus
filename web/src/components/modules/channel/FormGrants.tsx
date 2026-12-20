@@ -1,256 +1,191 @@
-import { useState } from 'react';
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eraser, Plus, RefreshCw, Trash2, type LucideIcon } from 'lucide-react';
+import { useState, type Dispatch, type SetStateAction } from 'react';
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eraser, Plus, Search, Trash2, type LucideIcon } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { Protocol } from '@/api/channel';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
 import { IconButton } from '@/components/common/IconButton';
-import { useModelProbe } from './probe';
 import { grantKey, type ChannelFormState } from './state';
 
-// GrantCells 渲染一行右侧固定的四格: chat, response, message 三个协议勾选和一个删除。
-// 表头, 模型行, 凭据子行的差别只是这一行覆盖的 (模型 × 凭据) 范围与删除动作, 勾选,
-// 三态和写入是同一套逻辑, 故三级共用此段, 列宽与对齐也因此天然一致。
-// 三个协议列固定, 凭据作为模型的子行, 故列数不随凭据数变化。
-function GrantCells({ state, setState, models, keyNames, remove, icon: Icon, tip }: {
+type FormSetter = Dispatch<SetStateAction<ChannelFormState>>;
+type KeyFilter = { mode: 'granted' | 'ungranted' | 'all'; search: string };
+
+// 表头、模型行、凭据子行共用固定的三协议列与删除列。
+function GrantCells({ state, setState, models, keyNames, remove, canRemove = models.length > 0, icon: Icon, tip }: {
     state: ChannelFormState;
-    setState: (next: ChannelFormState) => void;
-    models: string[]; // 本行覆盖的模型名。
-    keyNames: string[]; // 本行覆盖的凭据名。
-    remove?: () => void; // 为空表示本行没有删除动作, 末格仍占位以保持列对齐。
-    icon: LucideIcon; // 删除格的图标, 表头用橡皮, 模型与凭据行用垃圾桶。
-    tip: string; // 删除格的提示, 三级的删除语义不同。
+    setState: FormSetter;
+    models: string[];
+    keyNames: string[];
+    remove?: () => void;
+    canRemove?: boolean;
+    icon: LucideIcon;
+    tip: string;
 }) {
-    // cell 渲染一个协议格: 覆盖范围内全部组合都开为 true, 全关为 false, 其余为半选。
-    const cell = (bit: number) => {
+    const cell = (bit: number, label: string) => {
         let on = 0;
         for (const modelName of models) {
             for (const keyName of keyNames) {
-                if ((state.grants.get(grantKey(modelName, keyName)) ?? 0) & bit) on += 1;
+                if ((state.grants.get(grantKey(modelName, keyName)) ?? 0) & bit) on++;
             }
         }
         const total = models.length * keyNames.length;
         const value = total === 0 || on === 0 ? false : on === total ? true : 'indeterminate';
         return (
-            <span className="w-7 flex justify-center">
-                <Checkbox
-                    checked={value}
-                    disabled={total === 0}
-                    onCheckedChange={() => {
-                        // 已全开则整片取消, 否则整片打开; 协议位清空即该条授权不存在, 直接从 Map 移除。
-                        const grants = new Map(state.grants);
-                        for (const modelName of models) {
-                            for (const keyName of keyNames) {
-                                const mapKey = grantKey(modelName, keyName);
-                                const current = grants.get(mapKey) ?? 0;
-                                const protocols = value === true ? current & ~bit : current | bit;
-                                if (protocols === 0) grants.delete(mapKey);
-                                else grants.set(mapKey, protocols);
-                            }
+            <span className="flex w-7 justify-center">
+                <Checkbox checked={value} disabled={total === 0} aria-label={label} onCheckedChange={() => setState((prev) => {
+                    const grants = new Map(prev.grants);
+                    const currentModels = new Set(prev.models);
+                    const currentKeys = new Set(prev.keys.map((key) => key.name));
+                    for (const modelName of models) {
+                        if (!currentModels.has(modelName)) continue;
+                        for (const keyName of keyNames) {
+                            if (!currentKeys.has(keyName)) continue;
+                            const mapKey = grantKey(modelName, keyName);
+                            const current = grants.get(mapKey) ?? 0;
+                            const protocols = value === true ? current & ~bit : current | bit;
+                            if (protocols === 0) grants.delete(mapKey);
+                            else grants.set(mapKey, protocols);
                         }
-                        setState({ ...state, grants });
-                    }}
-                />
+                    }
+                    return { ...prev, grants };
+                })} />
             </span>
         );
     };
-
     return (
         <>
-            {cell(Protocol.OpenAIChatCompletion)}
-            {cell(Protocol.OpenAIResponse)}
-            {cell(Protocol.AnthropicMessage)}
-            <span className="w-7 flex justify-center">
-                {remove && (
-                    <IconButton
-                        onClick={remove}
-                        disabled={models.length === 0}
-                        className="size-7 hover:text-destructive"
-                        tip={tip}
-                    >
-                        <Icon className="size-3.5" />
-                    </IconButton>
-                )}
+            {cell(Protocol.OpenAIChatCompletion, 'OpenAI Chat')}
+            {cell(Protocol.OpenAIResponse, 'OpenAI Responses')}
+            {cell(Protocol.AnthropicMessage, 'Anthropic Messages')}
+            <span className="flex w-7 justify-center">
+                {remove && <IconButton onClick={remove} disabled={!canRemove} className="size-7 hover:text-destructive" tip={tip} aria-label={tip}><Icon className="size-3.5" /></IconButton>}
             </span>
         </>
     );
 }
 
-// FormGrants 模型集合与授权矩阵。
-// 模型行的复选框一键设置该模型下所有凭据, 凭据子行只改自己那一条授权;
-// 协议位全为空即该授权不存在, 提交时被丢弃。
-export function FormGrants({ state, setState }: {
-    state: ChannelFormState;
-    setState: (next: ChannelFormState) => void;
-}) {
+export function FormGrants({ state, setState }: { state: ChannelFormState; setState: FormSetter }) {
     const t = useTranslations('channel.form');
-    const { probe, pendingKey } = useModelProbe();
-    const [expanded, setExpanded] = useState<Set<string>>(new Set()); // 已展开的模型名, 支持同时展开多个。
+    const [expanded, setExpanded] = useState(new Set<string>());
     const [adding, setAdding] = useState('');
-    const [selectedKey, setSelectedKey] = useState('');
+    const [search, setSearch] = useState('');
+    const [keyFilters, setKeyFilters] = useState<Record<string, KeyFilter>>({});
+    const keyNames = state.keys.map((key) => key.name);
+    const term = search.trim().toLowerCase();
+    const visibleModels = state.models.filter((model) => model.toLowerCase().includes(term));
+    const allExpanded = visibleModels.length > 0 && visibleModels.every((model) => expanded.has(model));
+    const grantedCount = (model: string) => keyNames.filter((key) => (state.grants.get(grantKey(model, key)) ?? 0) !== 0).length;
 
-    const keyNames = state.keys.map((k) => k.name);
-    const activeKey = selectedKey || keyNames[0] || '';
-    const allExpanded = state.models.length > 0 && state.models.every((m) => expanded.has(m));
-
-    // removeGrant 移除该模型在指定凭据上的授权, 模型与凭据本身保留。
-    const removeGrant = (modelName: string, keyName: string) => {
-        const grants = new Map(state.grants);
+    const removeGrant = (modelName: string, keyName: string) => setState((prev) => {
+        const grants = new Map(prev.grants);
         grants.delete(grantKey(modelName, keyName));
-        setState({ ...state, grants });
-    };
+        return { ...prev, grants };
+    });
+    const removeModel = (modelName: string) => setState((prev) => ({
+        ...prev,
+        models: prev.models.filter((model) => model !== modelName),
+        grants: new Map([...prev.grants].filter(([mapKey]) => mapKey.split('\0')[0] !== modelName)),
+    }));
 
-    const removeModel = (modelName: string) => {
-        const grants = new Map(state.grants);
-        for (const keyName of keyNames) grants.delete(grantKey(modelName, keyName));
-        setState({ ...state, models: state.models.filter((m) => m !== modelName), grants });
-    };
-
-    // 自定义模型直接授权给当前选中的凭据, 协议位沿用该凭据在其他模型上已有的并集。
-    // 并集来自此前刷新探测出的结果, 即该凭据确实讲得通的协议; 该凭据尚无任何授权时退回 Responses,
-    // 与探测的默认一致: Chat Completions 已被官方标记弃用, 需要它的渠道由用户手动勾选 Chat 列。
+    // 每个启用凭据沿用自身已有协议并集；全禁用时仍可预先配置授权。
     const addModel = () => {
         const name = adding.trim();
         if (!name || state.models.includes(name)) return;
-        let protocols = 0;
-        for (const modelName of state.models) {
-            protocols |= state.grants.get(grantKey(modelName, activeKey)) ?? 0;
-        }
-        const grants = new Map(state.grants);
-        if (activeKey) grants.set(grantKey(name, activeKey), protocols || Protocol.OpenAIResponse);
-        setState({ ...state, models: [...state.models, name], grants });
+        setState((prev) => {
+            if (prev.models.includes(name)) return prev;
+            const enabledKeys = prev.keys.filter((key) => key.enabled);
+            const targets = enabledKeys.length ? enabledKeys : prev.keys;
+            const grants = new Map(prev.grants);
+            for (const key of targets) {
+                let protocols = 0;
+                for (const model of prev.models) protocols |= prev.grants.get(grantKey(model, key.name)) ?? 0;
+                grants.set(grantKey(name, key.name), protocols || Protocol.OpenAIResponse);
+            }
+            return { ...prev, models: [...prev.models, name], grants };
+        });
         setAdding('');
     };
 
-    if (state.keys.length === 0) {
-        return <p className="flex h-full items-center justify-center text-sm text-muted-foreground">{t('keysRequiredFirst')}</p>;
-    }
+    const toggleModels = (models: string[], open: boolean) => {
+        setExpanded((prev) => {
+            const next = new Set(prev);
+            for (const model of models) { if (open) next.add(model); else next.delete(model); }
+            return next;
+        });
+        if (open) setKeyFilters((prev) => {
+            const next = { ...prev };
+            for (const model of models) next[model] = { mode: grantedCount(model) > 0 ? 'granted' : 'all', search: '' };
+            return next;
+        });
+    };
+
+    if (state.keys.length === 0) return <p className="flex h-full items-center justify-center text-sm text-muted-foreground">{t('keysRequiredFirst')}</p>;
 
     return (
-        // 撑满步骤区高度, 模型列表内部滚动, 避免与步骤区形成两层滚动容器。
-        <div className="flex flex-col gap-3 h-full min-h-0">
-            {/* 凭据选择同时作用于自定义添加与刷新, 使新增模型与它所属的凭据在同一行里对应清楚。 */}
-            <div className="flex items-center gap-2 shrink-0">
-                <Select value={activeKey} onValueChange={setSelectedKey}>
-                    <SelectTrigger className="rounded-xl h-9 w-32"><SelectValue /></SelectTrigger>
-                    <SelectContent className="rounded-xl">
-                        {state.keys.map((k) => (
-                            <SelectItem key={k.name} value={k.name} className="rounded-lg">{k.name}</SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
-                <Input
-                    value={adding}
-                    onChange={(e) => setAdding(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addModel(); } }}
-                    placeholder={t('modelCustomPlaceholder')}
-                    className="rounded-xl h-9 flex-1"
-                />
-                <IconButton
-                    onClick={addModel}
-                    disabled={!adding.trim() || state.models.includes(adding.trim())}
-                    className="size-9"
-                    tip={t('modelAdd')}
-                >
-                    <Plus className="size-4" />
-                </IconButton>
-                <IconButton
-                    onClick={() => probe(state, setState, activeKey)}
-                    disabled={pendingKey !== null || !state.base_url.trim()}
-                    className="size-9"
-                    tip={t('modelRefresh')}
-                >
-                    <RefreshCw className={`size-4 ${pendingKey !== null ? 'animate-spin' : ''}`} />
-                </IconButton>
+        <div className="flex h-full min-h-0 flex-col gap-3">
+            <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+                <div className="relative min-w-0 flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
+                    <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('modelSearch')} aria-label={t('modelSearch')} className="h-9 rounded-xl pl-8 text-xs" />
+                </div>
+                <div className="flex min-w-0 flex-1 items-center gap-1">
+                    <Input value={adding} onChange={(event) => setAdding(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addModel(); } }} placeholder={t('modelCustomPlaceholder')} aria-label={t('modelCustomPlaceholder')} className="h-9 min-w-0 flex-1 rounded-xl text-xs" />
+                    <IconButton onClick={addModel} disabled={!adding.trim() || state.models.includes(adding.trim())} className="size-9 shrink-0" tip={t('modelAdd')} aria-label={t('modelAdd')}><Plus className="size-4" /></IconButton>
+                </div>
             </div>
 
-            <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-border overflow-hidden">
-                {/* 展开折叠在最左, 与下面模型行的箭头同侧; 协议标签, 三个批量勾选和清空靠右成组。
-                    标签用 ml-auto 顶到右侧, 紧挨复选框, 才能读作这三列的表头。 */}
-                <div className="flex items-center gap-1 px-3 py-2 border-b border-border bg-muted/30 shrink-0">
-                    {/* 全部展开与全部折叠共用一个按钮: 已全展开时折叠, 否则展开全部。 */}
-                    <IconButton
-                        onClick={() => setExpanded(allExpanded ? new Set() : new Set(state.models))}
-                        disabled={state.models.length === 0}
-                        className="size-5"
-                        tip={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')}
-                    >
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border">
+                <div className="flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-3 py-2">
+                    <IconButton onClick={() => toggleModels(visibleModels, !allExpanded)} disabled={!visibleModels.length} className="size-5" tip={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')} aria-label={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')}>
                         {allExpanded ? <ChevronsDownUp className="size-3.5" /> : <ChevronsUpDown className="size-3.5" />}
                     </IconButton>
-                    <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">
-                        chat / response / message
-                    </span>
-                    {/* 表头覆盖全部模型全部凭据, 故勾选即批量, 删除即清空全部模型及其授权。 */}
-                    <GrantCells
-                        state={state} setState={setState}
-                        models={state.models} keyNames={keyNames}
-                        remove={() => setState({ ...state, models: [], grants: new Map() })}
-                        icon={Eraser}
-                        tip={t('grantClearAll')}
-                    />
+                    <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">chat / response / message</span>
+                    <GrantCells state={state} setState={setState} models={visibleModels} keyNames={keyNames} remove={() => setState((prev) => ({ ...prev, models: [], grants: new Map() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
                 </div>
-
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-                    {state.models.length === 0 ? (
-                        <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t('modelNoSelected')}</p>
-                    ) : state.models.map((modelName) => {
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                    {visibleModels.length === 0 ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t(state.models.length ? 'modelNoMatches' : 'modelNoSelected')}</p> : visibleModels.map((modelName) => {
                         const isOpen = expanded.has(modelName);
-                        const granted = keyNames.filter(
-                            (keyName) => (state.grants.get(grantKey(modelName, keyName)) ?? 0) !== 0
-                        ).length;
+                        const granted = grantedCount(modelName);
+                        const filter = keyFilters[modelName] ?? { mode: granted > 0 ? 'granted' : 'all', search: '' };
+                        const visibleKeys = state.keys.filter((key) => {
+                            const hasGrant = (state.grants.get(grantKey(modelName, key.name)) ?? 0) !== 0;
+                            return (filter.mode === 'all' || (filter.mode === 'granted' ? hasGrant : !hasGrant))
+                                && key.name.toLowerCase().includes(filter.search.trim().toLowerCase());
+                        });
                         return (
                             <div key={modelName} className="border-b border-border last:border-0">
                                 <div className="flex items-center gap-1 px-3 py-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setExpanded((prev) => {
-                                            const next = new Set(prev);
-                                            if (!next.delete(modelName)) next.add(modelName);
-                                            return next;
-                                        })}
-                                        className="flex items-center gap-1.5 flex-1 min-w-0 text-left"
-                                    >
-                                        <ChevronRight className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${isOpen ? 'rotate-90' : ''}`} />
-                                        <span className="text-sm truncate">{modelName}</span>
-                                        <span className="text-xs text-muted-foreground tabular-nums shrink-0">
-                                            {granted}/{keyNames.length}
-                                        </span>
+                                    <button type="button" onClick={() => toggleModels([modelName], !isOpen)} aria-expanded={isOpen} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+                                        <ChevronRight className={'size-3.5 shrink-0 text-muted-foreground transition-transform ' + (isOpen ? 'rotate-90' : '')} />
+                                        <span className="truncate text-sm">{modelName}</span>
+                                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{granted}/{keyNames.length}</span>
                                     </button>
-                                    <GrantCells
-                                        state={state} setState={setState}
-                                        models={[modelName]} keyNames={keyNames}
-                                        remove={() => removeModel(modelName)}
-                                        icon={Trash2}
-                                        tip={t('modelRemove')}
-                                    />
+                                    <GrantCells state={state} setState={setState} models={[modelName]} keyNames={keyNames} remove={() => removeModel(modelName)} icon={Trash2} tip={t('modelRemove')} />
                                 </div>
-
-                                {/* 未授权的凭据也要列出, 否则没有入口给它打勾; 压暗以区分于已授权的凭据。 */}
-                                {isOpen && state.keys.map((channelKey) => {
-                                    const protocols = state.grants.get(grantKey(modelName, channelKey.name)) ?? 0;
-                                    return (
-                                        <div
-                                            key={channelKey.name}
-                                            className={`flex items-center gap-1 pl-9 pr-3 py-1.5 bg-muted/20 ${protocols === 0 ? 'opacity-45' : ''}`}
-                                        >
-                                            <span className="flex-1 text-xs text-muted-foreground truncate">{channelKey.name}</span>
-                                            <GrantCells
-                                                state={state} setState={setState}
-                                                models={[modelName]} keyNames={[channelKey.name]}
-                                                remove={protocols !== 0 ? () => removeGrant(modelName, channelKey.name) : undefined}
-                                                icon={Trash2}
-                                                tip={t('grantRemove')}
-                                            />
+                                {isOpen && (
+                                    <>
+                                        <div className="flex flex-wrap items-center gap-2 bg-muted/20 py-1.5 pl-9 pr-3">
+                                            <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
+                                                {(['granted', 'ungranted', 'all'] as const).map((mode) => (
+                                                    <button key={mode} type="button" aria-pressed={filter.mode === mode} onClick={() => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, mode } }))} className={filter.mode === mode ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}>
+                                                        {t(mode === 'granted' ? 'grantFilterGranted' : mode === 'ungranted' ? 'grantFilterUngranted' : 'grantFilterAll', { count: mode === 'granted' ? granted : mode === 'ungranted' ? keyNames.length - granted : keyNames.length })}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <Input value={filter.search} onChange={(event) => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, search: event.target.value } }))} placeholder={t('grantKeySearch')} aria-label={t('grantKeySearch')} className="h-7 min-w-24 flex-1 rounded-lg text-xs" />
                                         </div>
-                                    );
-                                })}
+                                        {visibleKeys.length === 0 && <p className="bg-muted/20 py-3 pl-9 text-xs text-muted-foreground">{t('keyNoMatches')}</p>}
+                                        {visibleKeys.map((key) => {
+                                            const protocols = state.grants.get(grantKey(modelName, key.name)) ?? 0;
+                                            return (
+                                                <div key={key.name} className={'flex items-center gap-1 bg-muted/20 py-1.5 pl-9 pr-3 ' + (protocols === 0 ? 'text-muted-foreground/60' : 'text-muted-foreground')}>
+                                                    <span className="min-w-0 flex-1 truncate text-xs">{key.name}</span>
+                                                    <GrantCells state={state} setState={setState} models={[modelName]} keyNames={[key.name]} remove={protocols ? () => removeGrant(modelName, key.name) : undefined} icon={Trash2} tip={t('grantRemove')} />
+                                                </div>
+                                            );
+                                        })}
+                                    </>
+                                )}
                             </div>
                         );
                     })}

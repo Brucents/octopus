@@ -8,233 +8,348 @@ import (
 	"github.com/bestruirui/octopus/internal/model"
 )
 
-// RouteState 是一个分组的进程内路由状态; 跨该分组的全部请求共享。
-// 同时作为路由流的消息形状与分组读取响应中的 runtime 字段: 冷却, 探测与亲和都是本包路由算法的概念,
-// 故状态形状由本包定义, 分组的持久化配置不含它; 内部标志未导出, 不会随消息出到 JSON。
-// 两种模式共用 CurrentItemID: 手动模式下即人工指定的成员, 故障转移模式下由路由决定,
-// 前端由此只读这一个字段即可知道当前承载请求的成员, 无需再按模式分支。
+// RouteState 按分组保存节点路由，凭据健康状态由全局注册表补齐。
+// 渠道模型主键唯一标识一个节点，不同上游模型不会混用凭据池或熔断状态。
 type RouteState struct {
-	GroupID       int           `json:"group_id"`        // 状态所属的分组 ID, 供状态流按分组定位。
-	CurrentItemID int           `json:"current_item_id"` // 当前承载请求的成员 ID, 0 表示尚未建立路由或未人工指定。
-	ProbeItemID   int           `json:"probe_item_id"`   // 当前占用恢复探测的成员 ID, 同一分组同时只允许一个成员被探测; 手动模式恒为 0。
-	AffinityUntil int64         `json:"affinity_until"`  // 当前路由的亲和截止 Unix 毫秒时间, 0 表示无亲和; 手动模式恒为 0。
-	Cooldowns     map[int]int64 `json:"cooldowns"`       // 失败成员 ID 对应的冷却截止 Unix 毫秒时间, 已到期的条目由前端按当前时间忽略。
+	GroupID        int                    `json:"group_id"`
+	CurrentItemID  int                    `json:"current_item_id"`
+	CurrentModelID int                    `json:"current_model_id"`
+	ProbeItemID    int                    `json:"probe_item_id"`
+	ProbeModelID   int                    `json:"probe_model_id"`
+	AffinityUntil  int64                  `json:"affinity_until"`
+	Cooldowns      map[int]int64          `json:"cooldowns"`
+	NodeCooldowns  map[int]int64          `json:"node_cooldowns"`
+	KeyHealth      map[int]KeyHealthState `json:"key_health"`
 
-	affinityArmed bool // 当前路由下一次成功后是否开始亲和, 仅故障切换后为真。
+	affinityArmed       bool
+	rrCursor            map[int]int
+	nodeConsecutiveFail map[int]int
 }
 
-const routeStreamBuffer = 16 // 单个路由流连接的非阻塞消息缓冲容量。
+const routeStreamBuffer = 16
 
 var (
-	routeMu      sync.Mutex                           // routeMu 保护全部分组路由状态。
-	routes       = make(map[int]*RouteState)          // routes 按分组 ID 保存路由状态。
-	routeStreams = make(map[chan RouteState]struct{}) // 全部路由 SSE 连接。
+	routeMu      sync.Mutex
+	routes       = make(map[int]*RouteState)
+	routeStreams = make(map[chan RouteState]struct{})
 )
 
-// RouteStateOf 返回分组当前的实时路由状态, 供读取接口随分组一并返回。
-// 手动模式没有进程内路由: 当前成员即人工指定的成员, 冷却与亲和均不适用, 故直接由分组配置得出。
+// RouteStateOf 返回独立快照，不用旧分组配置修改正在使用的路由状态。
 func RouteStateOf(group model.Group) RouteState {
-	if group.Mode == model.GroupModeManual {
-		return RouteState{
-			GroupID:       group.ID,
-			CurrentItemID: group.ActiveItemID,
-			Cooldowns:     map[int]int64{},
-		}
-	}
-
 	routeMu.Lock()
-	defer routeMu.Unlock()
-
-	route := routes[group.ID]
-	if route == nil {
-		return RouteState{GroupID: group.ID, Cooldowns: map[int]int64{}}
+	state := newRouteState(group.ID)
+	if route := routes[group.ID]; route != nil {
+		state = cloneRouteState(*route)
 	}
-	state := *route
-	state.Cooldowns = maps.Clone(route.Cooldowns)
-	// 自动同步可能刚移除了当前成员，读取时只清理副本，避免旧快照改写实时路由。
+	routeMu.Unlock()
 	state.retainMembers(group.Items)
+	state.KeyHealth = groupKeyHealth(group.Items, time.Now().UnixMilli())
+	if group.Mode == model.GroupModeManual {
+		state.CurrentItemID = group.ActiveItemID
+		state.CurrentModelID = itemOf(group, group.ActiveItemID).ChannelModelID
+		state.ProbeItemID, state.ProbeModelID, state.AffinityUntil = 0, 0, 0
+		state.NodeCooldowns = make(map[int]int64)
+	}
 	return state
 }
 
-// ResetRouteState 丢弃分组的进程内路由状态, 用于分组切换选择模式或被删除。
-// 不丢弃的话冷却与亲和会在 failover 切到 manual 再切回来之后复活并继续影响选路, 分组删除后其状态也会永久残留。
 func ResetRouteState(groupID int) {
 	routeMu.Lock()
 	defer routeMu.Unlock()
-
 	delete(routes, groupID)
 }
 
-// pickGroupItem 按分组模式选择本轮目标成员, 没有可用成员时返回零值; group.Items 已按 Priority 升序排列。
-// 渠道是否可用不在此判断: 渠道禁用或缺少密钥由调用方发现并作为一轮失败上报, 该成员随即进入冷却而在后续轮次被跳过。
-func pickGroupItem(group model.Group) model.GroupItem {
+// ResetGroupCursors 只清理轮询游标，保留节点冷却与亲和。
+func ResetGroupCursors(groupID int) {
+	routeMu.Lock()
+	defer routeMu.Unlock()
+	if route := routes[groupID]; route != nil {
+		clear(route.rrCursor)
+	}
+}
+
+type routeNode struct {
+	id    int
+	items []model.GroupItem
+}
+
+// orderedNodes 按节点首次出现的顺序聚合，节点内保持原有成员优先级。
+func orderedNodes(items []model.GroupItem) []routeNode {
+	nodes := make([]routeNode, 0)
+	index := make(map[int]int)
+	for _, item := range items {
+		if item.ChannelModelID == 0 {
+			continue
+		}
+		i, exists := index[item.ChannelModelID]
+		if !exists {
+			i = len(nodes)
+			index[item.ChannelModelID] = i
+			nodes = append(nodes, routeNode{id: item.ChannelModelID})
+		}
+		nodes[i].items = append(nodes[i].items, item)
+	}
+	return nodes
+}
+
+// pickGroupItem 先选渠道模型节点，再优先选择未尝试的健康凭据，必要时重试健康凭据。
+func pickGroupItem(group model.Group, triedItems, brokenItems, excludeNodes map[int]bool) model.GroupItem {
+	routeMu.Lock()
+	defer routeMu.Unlock()
+	route := groupRouteLocked(group)
+	now := time.Now().UnixMilli()
+	nodes := orderedNodes(group.Items)
 	if group.Mode == model.GroupModeManual {
-		for _, item := range group.Items {
-			if item.ID == group.ActiveItemID {
-				return item
+		active := itemOf(group, group.ActiveItemID)
+		if active.ChannelModelID == 0 || excludeNodes[active.ChannelModelID] {
+			return model.GroupItem{}
+		}
+		for _, node := range nodes {
+			if node.id != active.ChannelModelID {
+				continue
 			}
+			item := pickNodeKey(route, node, group.KeyStrategy, triedItems, brokenItems, now)
+			if item.ID != 0 {
+				route.CurrentModelID, route.CurrentItemID = node.id, item.ID
+				publishRouteLocked(route)
+			}
+			return item
 		}
 		return model.GroupItem{}
 	}
 
-	routeMu.Lock()
-	defer routeMu.Unlock()
-
-	route := groupRouteLocked(group)
-	now := time.Now().UnixMilli()
 	if route.AffinityUntil <= now {
 		route.AffinityUntil = 0
 	}
-
-	// 亲和期内沿用当前成员, 不提前探测已恢复的高优先级成员。
-	if route.CurrentItemID != 0 && route.AffinityUntil > now {
-		return itemOf(group, route.CurrentItemID)
-	}
-
-	for _, item := range group.Items {
-		// 遍历到当前成员说明比它优先级更高的成员都不可选, 沿用当前成员。
-		if item.ID == route.CurrentItemID {
-			break
-		}
-		deadline, cooling := route.Cooldowns[item.ID]
-		if cooling && deadline > now {
-			continue
-		}
-		// 冷却已到期的成员只放行一个探测请求, 避免全部请求同时涌向尚未恢复的成员。
-		if cooling {
-			if route.ProbeItemID != 0 {
+	if route.CurrentModelID != 0 && route.AffinityUntil > now {
+		for _, node := range nodes {
+			if node.id != route.CurrentModelID || excludeNodes[node.id] {
 				continue
 			}
-			route.ProbeItemID = item.ID
-			publishRouteLocked(route)
-			return item
+			if _, cooling := route.NodeCooldowns[node.id]; cooling {
+				break
+			}
+			if item := pickNodeKey(route, node, group.KeyStrategy, triedItems, brokenItems, now); item.ID != 0 {
+				route.CurrentItemID = item.ID
+				publishRouteLocked(route)
+				return item
+			}
 		}
-		route.CurrentItemID = item.ID
+		route.AffinityUntil = 0
+	}
+	for _, node := range nodes {
+		if excludeNodes[node.id] {
+			continue
+		}
+		deadline, cooling := route.NodeCooldowns[node.id]
+		if cooling && (deadline > now || route.ProbeModelID != 0) {
+			continue
+		}
+		item := pickNodeKey(route, node, group.KeyStrategy, triedItems, brokenItems, now)
+		if item.ID == 0 {
+			continue
+		}
+		if cooling {
+			route.ProbeModelID, route.ProbeItemID = node.id, item.ID
+		} else {
+			route.CurrentModelID, route.CurrentItemID = node.id, item.ID
+		}
 		publishRouteLocked(route)
 		return item
-	}
-	if route.CurrentItemID != 0 {
-		return itemOf(group, route.CurrentItemID)
 	}
 	return model.GroupItem{}
 }
 
-// recordRouteSuccess 上报一轮成功: 结束该成员的冷却与探测占用, 并在故障切换后按配置开始亲和。
-func recordRouteSuccess(group model.Group, itemID int) {
-	if group.Mode == model.GroupModeManual {
-		return
+func pickNodeKey(route *RouteState, node routeNode, strategy model.GroupKeyStrategy, triedItems, brokenItems map[int]bool, now int64) model.GroupItem {
+	start := 0
+	if strategy == model.GroupKeyStrategyRoundRobin {
+		start = route.rrCursor[node.id] % len(node.items)
 	}
-
-	routeMu.Lock()
-	defer routeMu.Unlock()
-
-	route := routes[group.ID]
-	if route == nil {
-		return
-	}
-	now := time.Now().UnixMilli()
-	changed := false
-
-	// 探测成功说明该成员已恢复, 解除冷却; 若当前路由不在亲和期内则立即切回该成员。
-	if route.ProbeItemID == itemID {
-		route.ProbeItemID = 0
-		delete(route.Cooldowns, itemID)
-		if route.CurrentItemID == 0 || route.AffinityUntil <= now {
-			route.CurrentItemID = itemID
-			route.AffinityUntil = 0
-		}
-		changed = true
-	}
-	// 亲和只在故障切换后的首次成功时开始, 使请求在一段时间内稳定留在备用成员上。
-	if route.CurrentItemID == itemID && route.affinityArmed {
-		route.affinityArmed = false
-		if group.RelayConfig.MemberAffinitySeconds > 0 {
-			route.AffinityUntil = now + int64(group.RelayConfig.MemberAffinitySeconds)*1000
-			changed = true
+	for _, untriedOnly := range []bool{true, false} {
+		for i := range node.items {
+			index := (start + i) % len(node.items)
+			item := node.items[index]
+			if (untriedOnly && triedItems[item.ID]) || !selectableItem(route, item, brokenItems, now) {
+				continue
+			}
+			if strategy == model.GroupKeyStrategyRoundRobin {
+				route.rrCursor[node.id] = (index + 1) % len(node.items)
+			}
+			return item
 		}
 	}
-	if changed {
-		publishRouteLocked(route)
-	}
+	return model.GroupItem{}
 }
 
-// recordRouteFailure 上报一轮失败: 达到配置的总尝试次数后将该成员打入冷却并让出当前路由, 返回是否已冷却。
-// failures 为该成员在本请求内包含首次请求的连续失败次数, 由调用方累计。
-func recordRouteFailure(group model.Group, itemID, failures int) bool {
-	if group.Mode == model.GroupModeManual {
-		return false
+func selectableItem(route *RouteState, item model.GroupItem, excludeItems map[int]bool, now int64) bool {
+	return item.Available && !excludeItems[item.ID] && route.Cooldowns[item.ID] <= now && IsKeySelectable(item.ChannelKeyID, now)
+}
+
+// recordRouteFailure 返回本请求是否已耗尽该节点的额度，Key 异常与节点熔断分别处理。
+func recordRouteFailure(group model.Group, itemID, failures int, err error) bool {
+	item := itemOf(group, itemID)
+	if item.ID == 0 {
+		return true
+	}
+	model.NormalizeGroupRelayConfig(&group.RelayConfig)
+	class := classifyUpstreamError(err)
+	switch class {
+	case failureKeyInvalid:
+		MarkKeyInvalid(item.ChannelKeyID, item.ChannelID, err.Error())
+	case failureKeyCooldown:
+		MarkKeyCooling(item.ChannelKeyID, item.ChannelID, keyCooldownDuration(err, group.RelayConfig), err.Error())
 	}
 
 	routeMu.Lock()
 	defer routeMu.Unlock()
-
-	route := routes[group.ID]
-	if route == nil {
-		return false
-	}
-	// 探测请求只有一次机会, 常规成员达到配置的总尝试次数后进入冷却。
-	if route.ProbeItemID != itemID && failures < group.RelayConfig.MemberMaxAttempts {
-		return false
-	}
-
+	route := groupRouteLocked(group)
 	now := time.Now().UnixMilli()
-	route.Cooldowns[itemID] = now + int64(group.RelayConfig.MemberCooldownSeconds)*1000
-	if route.ProbeItemID == itemID {
-		route.ProbeItemID = 0
+	nodeID := item.ChannelModelID
+	if class == failureGrantCooldown {
+		route.Cooldowns[itemID] = now + int64(group.RelayConfig.KeyCooldownSeconds)*1000
 	}
-	// 当前路由失败才需要下一个成员开始亲和; 独立探测失败不影响当前路由。
-	if route.CurrentItemID == itemID {
-		route.CurrentItemID = 0
-		route.AffinityUntil = 0
-		route.affinityArmed = true
+	route.nodeConsecutiveFail[nodeID]++
+	healthy := false
+	for _, member := range group.Items {
+		if member.ChannelModelID != nodeID || !selectableItem(route, member, nil, now) {
+			continue
+		}
+		healthy = true
+		break
+	}
+	probe := route.ProbeModelID == nodeID && route.ProbeItemID == itemID
+	exhausted := failures >= group.RelayConfig.MemberMaxAttempts || !healthy || probe
+	// 多把坏 Key 在多个请求中持续失败时也应让出节点，单把异常不会误熔断健康池。
+	keyFailures := (class == failureKeyInvalid || class == failureKeyCooldown) &&
+		route.nodeConsecutiveFail[nodeID] >= max(group.RelayConfig.MemberMaxAttempts+1, 3)
+	if group.Mode != model.GroupModeManual && exhausted && (class == failureNode || class == failureOther || probe || !healthy || keyFailures) {
+		route.NodeCooldowns[nodeID] = now + int64(group.RelayConfig.MemberCooldownSeconds)*1000
+		if route.CurrentModelID == nodeID || route.CurrentModelID == 0 {
+			route.CurrentModelID, route.CurrentItemID, route.AffinityUntil = 0, 0, 0
+			route.affinityArmed = true
+		}
+	}
+	if probe {
+		route.ProbeModelID, route.ProbeItemID = 0, 0
 	}
 	publishRouteLocked(route)
-	return true
+	return exhausted
 }
 
-// releaseRouteProbe 归还未产生成败结论的探测占用, 用于请求被人工中止或客户端断开。
+// recordRouteSuccess 清理节点连续失败及探测状态，故障切换后的首次成功建立节点亲和。
+func recordRouteSuccess(group model.Group, itemID int) {
+	item := itemOf(group, itemID)
+	if item.ID == 0 {
+		return
+	}
+	MarkKeyHealthy(item.ChannelKeyID)
+	routeMu.Lock()
+	defer routeMu.Unlock()
+	route := routes[group.ID]
+	if route == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	route.nodeConsecutiveFail[item.ChannelModelID] = 0
+	delete(route.Cooldowns, itemID)
+	if route.ProbeModelID == item.ChannelModelID && route.ProbeItemID == itemID {
+		route.ProbeModelID, route.ProbeItemID = 0, 0
+		delete(route.NodeCooldowns, item.ChannelModelID)
+		if route.CurrentModelID == 0 || route.AffinityUntil <= now {
+			route.CurrentModelID, route.CurrentItemID, route.AffinityUntil = item.ChannelModelID, itemID, 0
+		}
+	}
+	if route.CurrentModelID == item.ChannelModelID && route.affinityArmed {
+		route.affinityArmed = false
+		if group.Mode != model.GroupModeManual && group.RelayConfig.MemberAffinitySeconds > 0 {
+			route.AffinityUntil = now + int64(group.RelayConfig.MemberAffinitySeconds)*1000
+		}
+	}
+	route.KeyHealth = groupKeyHealth(group.Items, now)
+	publishRouteLocked(route)
+}
+
+// releaseRouteProbe 归还被客户端取消或人工中止的探测占用。
 func releaseRouteProbe(group model.Group, itemID int) {
 	routeMu.Lock()
 	defer routeMu.Unlock()
-
 	if route := routes[group.ID]; route != nil && route.ProbeItemID == itemID {
-		route.ProbeItemID = 0
+		route.ProbeModelID, route.ProbeItemID = 0, 0
 		publishRouteLocked(route)
 	}
 }
 
-// groupRouteLocked 取出分组路由状态并清理已删除成员的残留; 调用方必须持有锁。
+func newRouteState(groupID int) RouteState {
+	return RouteState{
+		GroupID: groupID, Cooldowns: make(map[int]int64), NodeCooldowns: make(map[int]int64), KeyHealth: make(map[int]KeyHealthState),
+		rrCursor: make(map[int]int), nodeConsecutiveFail: make(map[int]int),
+	}
+}
+
 func groupRouteLocked(group model.Group) *RouteState {
 	route := routes[group.ID]
 	if route == nil {
-		route = &RouteState{GroupID: group.ID, Cooldowns: make(map[int]int64)}
+		state := newRouteState(group.ID)
+		route = &state
 		routes[group.ID] = route
 	}
 	route.retainMembers(group.Items)
+	route.KeyHealth = groupKeyHealth(group.Items, time.Now().UnixMilli())
 	return route
 }
 
-func (route *RouteState) retainMembers(members []model.GroupItem) {
-	items := make(map[int]bool, len(members))
-	for _, item := range members {
-		items[item.ID] = true
-	}
-	for itemID := range route.Cooldowns {
-		if !items[itemID] {
-			delete(route.Cooldowns, itemID)
+func groupKeyHealth(items []model.GroupItem, now int64) map[int]KeyHealthState {
+	states := make(map[int]KeyHealthState)
+	seen := make(map[int]bool)
+	for _, item := range items {
+		if item.ChannelKeyID == 0 || seen[item.ChannelKeyID] {
+			continue
+		}
+		seen[item.ChannelKeyID] = true
+		if state := KeyHealthOf(item.ChannelKeyID, now); state.Status != KeyHealthOK {
+			states[item.ChannelKeyID] = state
 		}
 	}
-	if route.ProbeItemID != 0 && !items[route.ProbeItemID] {
-		route.ProbeItemID = 0
+	return states
+}
+
+func (route *RouteState) retainMembers(members []model.GroupItem) {
+	items, nodes := make(map[int]bool, len(members)), make(map[int]bool)
+	for _, item := range members {
+		items[item.ID], nodes[item.ChannelModelID] = true, true
 	}
-	if route.CurrentItemID != 0 && !items[route.CurrentItemID] {
+	for id := range route.Cooldowns {
+		if !items[id] {
+			delete(route.Cooldowns, id)
+		}
+	}
+	for id := range route.NodeCooldowns {
+		if !nodes[id] {
+			delete(route.NodeCooldowns, id)
+		}
+	}
+	for id := range route.rrCursor {
+		if !nodes[id] {
+			delete(route.rrCursor, id)
+		}
+	}
+	for id := range route.nodeConsecutiveFail {
+		if !nodes[id] {
+			delete(route.nodeConsecutiveFail, id)
+		}
+	}
+	if !items[route.ProbeItemID] || !nodes[route.ProbeModelID] {
+		route.ProbeItemID, route.ProbeModelID = 0, 0
+	}
+	if !items[route.CurrentItemID] {
 		route.CurrentItemID = 0
-		route.AffinityUntil = 0
+	}
+	if route.CurrentModelID != 0 && !nodes[route.CurrentModelID] {
+		route.CurrentModelID, route.CurrentItemID, route.AffinityUntil = 0, 0, 0
 		route.affinityArmed = false
 	}
 }
 
-// itemOf 返回分组内指定 ID 的成员, 不存在时返回零值。
 func itemOf(group model.Group, itemID int) model.GroupItem {
 	for _, item := range group.Items {
 		if item.ID == itemID {
@@ -244,10 +359,17 @@ func itemOf(group model.Group, itemID int) model.GroupItem {
 	return model.GroupItem{}
 }
 
-// publishRouteLocked 非阻塞发布路由状态, 连接拥塞时关闭它并交给客户端重连获取全量快照; 冷却表按值复制以免前端读到后续变更; 调用方必须持有锁。
+func cloneRouteState(route RouteState) RouteState {
+	route.Cooldowns = maps.Clone(route.Cooldowns)
+	route.NodeCooldowns = maps.Clone(route.NodeCooldowns)
+	route.KeyHealth = maps.Clone(route.KeyHealth)
+	route.rrCursor = maps.Clone(route.rrCursor)
+	route.nodeConsecutiveFail = maps.Clone(route.nodeConsecutiveFail)
+	return route
+}
+
 func publishRouteLocked(route *RouteState) {
-	message := *route
-	message.Cooldowns = maps.Clone(route.Cooldowns)
+	message := cloneRouteState(*route)
 	for stream := range routeStreams {
 		select {
 		case stream <- message:
@@ -258,22 +380,17 @@ func publishRouteLocked(route *RouteState) {
 	}
 }
 
-// OpenRouteStream 注册路由流连接, 返回后续增量通道。
-// 不再返回快照: 分组读取接口已随分组带回当前路由状态, 前端由此拿到的初始值即全量, 连接只负责增量。
 func OpenRouteStream() chan RouteState {
 	routeMu.Lock()
 	defer routeMu.Unlock()
-
 	stream := make(chan RouteState, routeStreamBuffer)
 	routeStreams[stream] = struct{}{}
 	return stream
 }
 
-// CloseRouteStream 注销并关闭指定路由流连接。
 func CloseRouteStream(stream chan RouteState) {
 	routeMu.Lock()
 	defer routeMu.Unlock()
-
 	if _, exists := routeStreams[stream]; exists {
 		delete(routeStreams, stream)
 		close(stream)

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { ArrowUpAZ } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { useChannelStats } from '@/api/channel';
+import { useGroupEventStream } from '@/api/group';
 import { PageActions, usePageActionsStore } from '@/components/common/PageActions';
 import { MorphingDialogDescription } from '@/components/ui/morphing-dialog';
 import { Card } from './Card';
@@ -55,6 +56,7 @@ export function ChannelActions() {
 
 // Channel 渲染渠道列表正文。
 export function Channel() {
+    useGroupEventStream(true);
     const { data: statsData } = useChannelStats();
     const searchTerm = usePageActionsStore((state) => state.searchTerms.channel || '');
     const layout = usePageActionsStore((state) => state.layouts.channel || 'grid');

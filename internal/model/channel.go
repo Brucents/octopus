@@ -129,14 +129,15 @@ type ChannelModelStats struct {
 // 分组页只需按渠道分组列出可选授权并判断可用性, 由此无需再拉整份渠道列表:
 // 那里带着统计, 路径, 代理与凭据明文, 与选取成员无关。
 type ChannelGrantCandidate struct {
-	ChannelKeyID int      `json:"-"`            // 自动匹配按凭据主键选取，名称只用于展示。
-	ID           int      `json:"id"`           // 授权主键, 分组成员按它引用。
-	ChannelID    int      `json:"channel_id"`   // 授权所属渠道 ID。
-	ChannelName  string   `json:"channel_name"` // 授权所属渠道名称。
-	ModelName    string   `json:"model_name"`   // 授权引用的上游模型名称。
-	KeyName      string   `json:"key_name"`     // 授权引用的凭据名称。
-	Protocols    Protocol `json:"protocols"`    // 授权支持的协议位掩码。
-	Available    bool     `json:"available"`    // 渠道与凭据均启用且模型, 凭据均存在时为真。
+	ChannelModelID int      `json:"channel_model_id"` // 渠道模型节点主键。
+	ChannelKeyID   int      `json:"channel_key_id"`   // 自动匹配按凭据主键选取，名称只用于展示。
+	ID             int      `json:"id"`               // 授权主键, 分组成员按它引用。
+	ChannelID      int      `json:"channel_id"`       // 授权所属渠道 ID。
+	ChannelName    string   `json:"channel_name"`     // 授权所属渠道名称。
+	ModelName      string   `json:"model_name"`       // 授权引用的上游模型名称。
+	KeyName        string   `json:"key_name"`         // 授权引用的凭据名称。
+	Protocols      Protocol `json:"protocols"`        // 授权支持的协议位掩码。
+	Available      bool     `json:"available"`        // 渠道与凭据均启用且模型, 凭据均存在时为真。
 }
 
 // GroupMatchSource 包含尚未获得任何模型授权的凭据，仅提供选择规则所需的主键和名称。

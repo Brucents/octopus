@@ -13,15 +13,20 @@ import {
     MessageSquare,
     Pencil,
     Share2,
+    Search,
     Trash2,
     X,
 } from 'lucide-react';
 import { snapdom } from '@zumer/snapdom';
 import { toast } from 'sonner';
 import { useTranslations } from 'use-intl';
-import { type ChannelStatsFormatted, useDeleteChannel } from '@/api/channel';
+import { type ChannelKeyRuntime, type ChannelStatsFormatted, useChannelHealth, useDeleteChannel, useResetKeyHealth } from '@/api/channel';
 import { type StatsMetricsFormatted } from '@/api/stats';
 import { useMorphingDialog } from '@/components/ui/morphing-dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 type FormattedMetric = StatsMetricsFormatted['request_count'];
 
@@ -56,6 +61,9 @@ export function ChannelStats({ channel, onEdit }: {
     const { setIsOpen } = useMorphingDialog();
     const deleteChannel = useDeleteChannel();
     const [modelSort, setModelSort] = useState<ModelSortKey>('cost');
+    const [rightTab, setRightTab] = useState<'models' | 'keys'>('models');
+    const healthQuery = useChannelHealth(channel.channel_id, rightTab === 'keys');
+    const health = channel.key_health_summary;
     // 隐藏渠道名称, 分享图也跟随此状态
     const [isNameHidden, setIsNameHidden] = useState(false);
     // 删除需二次确认, 确认态下换成取消与确认两个键
@@ -154,7 +162,14 @@ export function ChannelStats({ channel, onEdit }: {
         stage.className = 'rounded-3xl bg-card px-4 py-2 text-card-foreground';
         // 宽度与桌面端弹窗卡片一致, 定位到屏外避免闪动
         Object.assign(stage.style, { position: 'fixed', top: '0', left: '-10000px', width: '768px' });
-        stage.appendChild(contentRef.current.cloneNode(true));
+        const content = contentRef.current.cloneNode(true) as HTMLDivElement;
+        // 分享仍保留原有模型排行，切换控件与运行态凭据列表不进入截图。
+        content.querySelector('[data-share-model-heading]')?.classList.remove('hidden');
+        const models = content.querySelector<HTMLElement>('[data-share-models]');
+        if (models) models.style.display = 'contents';
+        const sort = content.querySelector<HTMLElement>('[data-share-model-sort]');
+        if (sort) sort.style.display = 'flex';
+        stage.appendChild(content);
         document.body.appendChild(stage);
 
         setIsSharing(true);
@@ -288,12 +303,17 @@ export function ChannelStats({ channel, onEdit }: {
                 {/* 右列: 模型统计, 仅列出当前维度下的前五名 */}
                 <section className="flex min-h-0 flex-col gap-2">
                     {/* 与左列表头取同一下限, 两列的卡片顶边才对齐。 */}
-                    <div className="flex min-h-6 items-center justify-between gap-2">
-                        <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                            {t('models')}
-                            <span className="tabular-nums">({channel.models.length})</span>
-                        </h4>
-                        <div className="flex shrink-0 items-center text-xs">
+                    <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
+                        <h4 data-share-model-heading className="hidden text-xs font-semibold text-muted-foreground">{t('models')} ({channel.models.length})</h4>
+                        <div data-share-exclude className="flex items-center gap-1.5 text-xs tabular-nums">
+                            <button type="button" aria-pressed={rightTab === 'models'} onClick={() => setRightTab('models')} className={rightTab === 'models' ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}>{t('models')} ({channel.models.length})</button>
+                            <span aria-hidden="true" className="text-muted-foreground/40">/</span>
+                            <button type="button" aria-pressed={rightTab === 'keys'} onClick={() => setRightTab('keys')} className={rightTab === 'keys' ? 'flex items-center gap-1 font-medium text-foreground' : 'flex items-center gap-1 text-muted-foreground hover:text-foreground'}>
+                                {t('keyHealth')} ({healthQuery.data?.length ?? health.total})
+                                {health.cooling + health.invalid > 0 && <span className={'size-1.5 rounded-full ' + (health.invalid > 0 ? 'bg-destructive' : 'bg-orange-500')} aria-label={t('keyHealthIssues', { count: health.cooling + health.invalid })} />}
+                            </button>
+                        </div>
+                        <div data-share-model-sort className="shrink-0 items-center text-xs" style={{ display: rightTab === 'models' ? 'flex' : 'none' }}>
                             {sortOptions.map(({ key, label }, index) => (
                                 <Fragment key={key}>
                                     {index > 0 && <span aria-hidden="true" className="mx-1 text-muted-foreground/40">/</span>}
@@ -311,55 +331,62 @@ export function ChannelStats({ channel, onEdit }: {
                             ))}
                         </div>
                     </div>
+                    {rightTab === 'keys' && (
+                        <div data-share-exclude>
+                            <ChannelKeyHealthList keys={healthQuery.data} loading={healthQuery.isPending} error={healthQuery.isError} retry={() => { void healthQuery.refetch(); }} />
+                        </div>
+                    )}
 
                     {/* 宽屏下五项等分右列剩余高度, 与左列同为 grid 等分; 窄屏按内容取高。
                         行数固定为 5 而不是随模型数变化: 不足 5 个时行高仍按五等分, 两列的卡片高度才一致;
                         超出的模型不显示, 这里是排行摘要而非完整列表。 */}
-                    {modelStats.length === 0 ? (
-                        <div className="flex items-center justify-center rounded-2xl border bg-card p-6 text-center text-xs text-muted-foreground @2xl/stats:flex-1">
-                            {t('noModels')}
-                        </div>
-                    ) : (
-                        <ul className="grid gap-2 @2xl/stats:flex-1 @2xl/stats:grid-rows-5">
-                            {modelStats.slice(0, 5).map((model) => (
-                                <li
-                                    key={model.id}
-                                    className="grid gap-2 rounded-2xl border bg-card p-3 @md/stats:grid-cols-[minmax(0,1fr)_auto] @md/stats:items-center @md/stats:gap-4"
-                                >
-                                    <div className="min-w-0 space-y-1.5">
-                                        <span className="block truncate text-sm font-medium text-card-foreground">{model.name}</span>
-                                        <div className="flex items-center gap-2">
-                                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                                                <div className="h-full rounded-full bg-primary" style={{ width: `${model.share}%` }} />
+                    <div data-share-models style={{ display: rightTab === 'models' ? 'contents' : 'none' }}>
+                        {modelStats.length === 0 ? (
+                            <div className="flex items-center justify-center rounded-2xl border bg-card p-6 text-center text-xs text-muted-foreground @2xl/stats:flex-1">
+                                {t('noModels')}
+                            </div>
+                        ) : (
+                            <ul className="grid gap-2 @2xl/stats:flex-1 @2xl/stats:grid-rows-5">
+                                {modelStats.slice(0, 5).map((model) => (
+                                    <li
+                                        key={model.id}
+                                        className="grid gap-2 rounded-2xl border bg-card p-3 @md/stats:grid-cols-[minmax(0,1fr)_auto] @md/stats:items-center @md/stats:gap-4"
+                                    >
+                                        <div className="min-w-0 space-y-1.5">
+                                            <span className="block truncate text-sm font-medium text-card-foreground">{model.name}</span>
+                                            <div className="flex items-center gap-2">
+                                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                                                    <div className="h-full rounded-full bg-primary" style={{ width: `${model.share}%` }} />
+                                                </div>
+                                                <span className="w-8 shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
+                                                    {model.share.toFixed(0)}%
+                                                </span>
                                             </div>
-                                            <span className="w-8 shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">
-                                                {model.share.toFixed(0)}%
-                                            </span>
                                         </div>
-                                    </div>
 
-                                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs tabular-nums @md/stats:w-64 @md/stats:grid-cols-4 @md/stats:gap-x-2">
-                                        <div className="flex items-center gap-1">
-                                            <MessageSquare className="size-3.5 shrink-0 text-chart-1" />
-                                            <MetricValue metric={model.count} />
+                                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs tabular-nums @md/stats:w-64 @md/stats:grid-cols-4 @md/stats:gap-x-2">
+                                            <div className="flex items-center gap-1">
+                                                <MessageSquare className="size-3.5 shrink-0 text-chart-1" />
+                                                <MetricValue metric={model.count} />
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <CheckCircle2 className="size-3.5 shrink-0 text-accent" />
+                                                <span>{model.rate.toFixed(0)}%</span>
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <FileText className="size-3.5 shrink-0 text-chart-3" />
+                                                <MetricValue metric={model.tokens} />
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <DollarSign className="size-3.5 shrink-0 text-chart-5" />
+                                                <MetricValue metric={model.cost} />
+                                            </div>
                                         </div>
-                                        <div className="flex items-center gap-1">
-                                            <CheckCircle2 className="size-3.5 shrink-0 text-accent" />
-                                            <span>{model.rate.toFixed(0)}%</span>
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                            <FileText className="size-3.5 shrink-0 text-chart-3" />
-                                            <MetricValue metric={model.tokens} />
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                            <DollarSign className="size-3.5 shrink-0 text-chart-5" />
-                                            <MetricValue metric={model.cost} />
-                                        </div>
-                                    </div>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    </div>
                 </section>
             </div>
 
@@ -384,6 +411,105 @@ export function ChannelStats({ channel, onEdit }: {
                     </div>
                 </div>
             )}
+        </div>
+    );
+}
+
+function runtimeStatus(key: ChannelKeyRuntime, now: number) {
+    if (!key.enabled) return 'disabled';
+    if (key.status === 'cooling' && key.cooldown_until <= now) return 'ok';
+    return key.status;
+}
+
+function ChannelKeyHealthList({ keys, loading, error, retry }: {
+    keys: ChannelKeyRuntime[] | undefined;
+    loading: boolean;
+    error: boolean;
+    retry: () => void;
+}) {
+    const t = useTranslations('channel.stats');
+    const resetHealth = useResetKeyHealth();
+    const [filter, setFilter] = useState<'all' | 'cooling' | 'invalid' | 'ok'>('all');
+    const [search, setSearch] = useState('');
+    const [now, setNow] = useState(() => Date.now());
+    const lastCooldown = (keys ?? []).reduce((deadline, key) => key.enabled && key.status === 'cooling' ? Math.max(deadline, key.cooldown_until) : deadline, 0);
+
+    useEffect(() => {
+        if (!lastCooldown) return;
+        let timer = 0;
+        const tick = () => {
+            const next = Date.now();
+            setNow(next);
+            if (next >= lastCooldown) window.clearInterval(timer);
+        };
+        const immediate = window.setTimeout(tick, 0);
+        if (Date.now() < lastCooldown) timer = window.setInterval(tick, 1000);
+        return () => {
+            window.clearTimeout(immediate);
+            window.clearInterval(timer);
+        };
+    }, [lastCooldown]);
+
+    const priority = { invalid: 0, cooling: 1, ok: 2, disabled: 3 };
+    const term = (keys?.length ?? 0) > 8 ? search.trim().toLowerCase() : '';
+    const visibleKeys = (keys ?? []).filter((key) => (filter === 'all' || runtimeStatus(key, now) === filter)
+        && key.name.toLowerCase().includes(term)).sort((a, b) => priority[runtimeStatus(a, now)] - priority[runtimeStatus(b, now)] || a.name.localeCompare(b.name));
+
+    return (
+        <div className="flex h-[min(26rem,calc(100vh-13rem))] min-h-0 flex-col gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {(['all', 'cooling', 'invalid', 'ok'] as const).map((value) => (
+                    <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)} className={'rounded-lg px-2 py-1 text-xs transition-colors ' + (filter === value ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted/50')}>
+                        {t(value === 'all' ? 'keyFilterAll' : value === 'cooling' ? 'keyFilterCooling' : value === 'invalid' ? 'keyInvalid' : 'keyOk')}
+                    </button>
+                ))}
+            </div>
+            {(keys?.length ?? 0) > 8 && (
+                <div className="relative shrink-0">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
+                    <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('keySearch')} aria-label={t('keySearch')} className="h-8 rounded-xl pl-8 text-xs" />
+                </div>
+            )}
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card p-2">
+                {loading ? <p className="py-6 text-center text-xs text-muted-foreground">{t('keyLoading')}</p> : error ? (
+                    <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                        <span>{t('keyLoadFailed')}</span>
+                        <Button type="button" variant="secondary" onClick={retry} className="h-7 rounded-lg px-2 text-xs">{t('keyRetry')}</Button>
+                    </div>
+                ) : visibleKeys.length === 0 ? <p className="py-6 text-center text-xs text-muted-foreground">{t('keyNoMatches')}</p> : visibleKeys.map((key) => {
+                    const status = runtimeStatus(key, now);
+                    const abnormal = status === 'invalid' || status === 'cooling';
+                    const reason = abnormal ? key.reason : undefined;
+                    const badgeClass = status === 'invalid' ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                        : status === 'cooling' ? 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400'
+                        : status === 'disabled' ? 'border-border bg-muted text-muted-foreground'
+                        : 'border-border bg-muted/30 text-foreground';
+                    return (
+                        <div key={key.id} className="flex items-center gap-2 rounded-xl border border-border px-2.5 py-2">
+                            <span aria-hidden="true" className={'size-1.5 shrink-0 rounded-full ' + (status === 'invalid' ? 'bg-destructive' : status === 'cooling' ? 'bg-orange-500' : status === 'ok' ? 'bg-emerald-500' : 'bg-muted-foreground/35')} />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                                <span className="block truncate text-xs font-medium" title={key.name}>{key.name}</span>
+                                <span className="block truncate font-mono text-[10px] text-muted-foreground">{key.masked_key}</span>
+                                {reason && (
+                                    <Tooltip>
+                                        <TooltipTrigger asChild><span tabIndex={0} className="block truncate text-[10px] text-muted-foreground">{reason}</span></TooltipTrigger>
+                                        <TooltipContent className="max-w-80 break-words">{reason}</TooltipContent>
+                                    </Tooltip>
+                                )}
+                            </div>
+                            <Badge variant="outline" className={'px-1.5 py-0 text-[10px] tabular-nums ' + badgeClass}>
+                                {status === 'cooling' ? t('keyCooling', { seconds: Math.max(0, Math.ceil((key.cooldown_until - now) / 1000)) }) : t(status === 'invalid' ? 'keyInvalid' : status === 'disabled' ? 'keyDisabled' : 'keyOk')}
+                            </Badge>
+                            <span className="w-10 shrink-0">
+                                {abnormal && <Button type="button" variant="ghost" disabled={resetHealth.isPending} aria-label={t('keyRestoreNamed', { name: key.name })} onClick={() => resetHealth.mutate(key.id, {
+                                    onSuccess: () => toast.success(t('keyRestored', { name: key.name })),
+                                    onError: (failure) => toast.error(t('keyRestoreFailed'), { description: failure.message }),
+                                })} className="h-7 rounded-lg px-1.5 text-[11px] text-primary">{t('keyRestore')}</Button>}
+                            </span>
+                        </div>
+                    );
+                })}
+            </div>
         </div>
     );
 }

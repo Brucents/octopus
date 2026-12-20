@@ -99,12 +99,14 @@ func publishGroupEvent(event groupEvent) {
 }
 
 // streamGroupEvents 向前端发送分组的变更事件与实时运行状态。
-// 一条连接承载两个来源: 分组的增删改由本包发布, 故障转移模式的运行状态增量由 Relay 的路由自身发布。
+// 一条连接承载分组变更、节点路由及跨分组凭据健康更新。
 // 不发初始快照: 分组读取接口已随分组带回当前状态, 前端由此拿到的初始值即全量。
 func streamGroupEvents(c *gin.Context) {
 	prepareSSE(c)
 	routeUpdates := relay.OpenRouteStream()
 	defer relay.CloseRouteStream(routeUpdates)
+	keyUpdates := relay.OpenKeyHealthStream()
+	defer relay.CloseKeyHealthStream(keyUpdates)
 
 	events := make(chan groupEvent, groupEventBuffer)
 	groupEventMu.Lock()
@@ -138,6 +140,14 @@ func streamGroupEvents(c *gin.Context) {
 				return
 			}
 			if err := sse.Encode(c.Writer, sse.Event{Event: "runtime", Data: update}); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		case update, ok := <-keyUpdates:
+			if !ok {
+				return
+			}
+			if err := sse.Encode(c.Writer, sse.Event{Event: "key_health", Data: update}); err != nil {
 				return
 			}
 			c.Writer.Flush()
@@ -256,6 +266,9 @@ func updateGroup(c *gin.Context) {
 	// 选择模式变化后进程内路由不再适用, 丢弃它以免旧的冷却与亲和在切回故障转移时复活。
 	if oldGroup.Mode != group.Mode {
 		relay.ResetRouteState(id)
+	}
+	if oldGroup.KeyStrategy != group.KeyStrategy {
+		relay.ResetGroupCursors(id)
 	}
 	response := groupResponse{Group: *group, Runtime: relay.RouteStateOf(*group)}
 	publishGroupEvent(groupEvent{Name: "changed", Data: response})

@@ -14,6 +14,7 @@ import (
 	"github.com/bestruirui/octopus/internal/model"
 	"github.com/bestruirui/octopus/internal/op"
 	"github.com/bestruirui/octopus/internal/price"
+	"github.com/bestruirui/octopus/internal/relay"
 	"github.com/bestruirui/octopus/internal/rhttp"
 	"github.com/bestruirui/octopus/internal/server/middleware"
 	"github.com/bestruirui/octopus/internal/server/resp"
@@ -33,6 +34,14 @@ func init() {
 		AddRoute(
 			router.NewRoute("/stats", http.MethodGet).
 				Handle(listChannelStats),
+		).
+		AddRoute(
+			router.NewRoute("/:id/health", http.MethodGet).
+				Handle(getChannelHealth),
+		).
+		AddRoute(
+			router.NewRoute("/key/:id/reset-health", http.MethodPost).
+				Handle(resetChannelKeyHealth),
 		).
 		AddRoute(
 			router.NewRoute("/grants", http.MethodGet).
@@ -76,10 +85,50 @@ func getChannelDetail(c *gin.Context) {
 	resp.Success(c, detail)
 }
 
-// listChannelStats 返回全部渠道及其模型的累计统计, 也是渠道列表页的数据来源。
-// 不带整份配置: 统计每次转发都在变, 界面按更短的间隔刷新它, 而路径, 代理与凭据明文只在编辑时用得上。
+// channelStatsResponse 保留已有统计字段，补齐凭据健康概览。
+type channelStatsResponse struct {
+	model.ChannelStats
+	KeyHealthSummary relay.ChannelHealthSummary `json:"key_health_summary"`
+}
+
+// listChannelStats 返回全部渠道及其模型的累计统计和凭据健康概览。
 func listChannelStats(c *gin.Context) {
-	resp.Success(c, op.ChannelStatsList())
+	stats := op.ChannelStatsList()
+	keysByChannel := make(map[int][]model.ChannelKey)
+	for _, key := range op.ChannelKeysAll() {
+		keysByChannel[key.ChannelID] = append(keysByChannel[key.ChannelID], key)
+	}
+	responses := make([]channelStatsResponse, 0, len(stats))
+	for _, stat := range stats {
+		responses = append(responses, channelStatsResponse{ChannelStats: stat, KeyHealthSummary: relay.ChannelKeyHealthSummaryOf(keysByChannel[stat.ChannelID])})
+	}
+	resp.Success(c, responses)
+}
+
+func getChannelHealth(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		resp.Error(c, http.StatusBadRequest, resp.ErrInvalidParam)
+		return
+	}
+	if _, err := op.ChannelGet(id); err != nil {
+		resp.Error(c, http.StatusNotFound, err.Error())
+		return
+	}
+	resp.Success(c, relay.ChannelKeyRuntimesOf(op.ChannelKeysByChannel(id)))
+}
+
+func resetChannelKeyHealth(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		resp.Error(c, http.StatusBadRequest, resp.ErrInvalidParam)
+		return
+	}
+	if _, exists := op.ChannelKeyGet(id); !exists {
+		resp.Error(c, http.StatusNotFound, "channel key not found")
+		return
+	}
+	resp.Success(c, relay.ResetKeyHealth(id))
 }
 
 // listChannelGrant 返回全部渠道授权候选, 供分组页选取成员。
@@ -116,10 +165,24 @@ func updateChannel(c *gin.Context) {
 		resp.Error(c, http.StatusBadRequest, resp.ErrInvalidParam)
 		return
 	}
+	previousKeys := op.ChannelKeysByChannel(req.ID)
 	channel, err := op.ChannelUpdate(&req, c.Request.Context())
 	if err != nil {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
+	}
+	currentKeys := make(map[int]string)
+	for _, key := range op.ChannelKeysByChannel(req.ID) {
+		currentKeys[key.ID] = key.Key
+	}
+	var resetIDs []int
+	for _, key := range previousKeys {
+		if current, exists := currentKeys[key.ID]; !exists || current != key.Key {
+			resetIDs = append(resetIDs, key.ID)
+		}
+	}
+	if len(resetIDs) > 0 {
+		relay.ClearChannelKeyHealth(req.ID, resetIDs...)
 	}
 	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	if err := addChannelModelPrices(channel.Models, c.Request.Context()); err != nil {
@@ -160,6 +223,7 @@ func deleteChannel(c *gin.Context) {
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	relay.ClearChannelKeyHealth(id)
 	publishGroupEvent(groupEvent{Name: "sources", Data: true})
 	if err := op.LLMCleanupGhosts(c.Request.Context()); err != nil {
 		resp.Error(c, http.StatusInternalServerError, err.Error())

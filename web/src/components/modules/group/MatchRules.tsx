@@ -1,7 +1,8 @@
-import { useRef, type ReactNode } from 'react';
-import { HelpCircle, Plus, Trash2 } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { ChevronRight, HelpCircle, Plus, Trash2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { ApiError } from '@/api/client';
+import { cn } from '@/lib/utils';
 import { type GroupMatchRule, type GroupSource, useGroupSources } from '@/api/group';
 import { IconButton } from '@/components/common/IconButton';
 import { Button } from '@/components/ui/button';
@@ -10,8 +11,8 @@ import { FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { MemberInfo, type SelectedMember } from './ItemList';
-import { blankRule, missingScope } from './utils';
+import { MemberInfo, NodeInfo, type SelectedMember } from './ItemList';
+import { aggregateMembers, blankRule, missingScope, type MemberNode } from './utils';
 
 function MatchPanel({ title, action, children }: { title: ReactNode; action: ReactNode; children: ReactNode }) {
     return (
@@ -33,6 +34,8 @@ function SourcePicker({ sources, rule, onChange }: {
     onChange: (rule: GroupMatchRule) => void;
 }) {
     const t = useTranslations('group.form');
+    const [expanded, setExpanded] = useState(new Set<number>());
+    const [search, setSearch] = useState<Record<number, string>>({});
     const channels = new Set(rule.channel_ids);
     const keys = new Set(rule.key_ids);
     const knownChannels = new Set(sources.map((source) => source.id));
@@ -61,26 +64,34 @@ function SourcePicker({ sources, rule, onChange }: {
                 const partial = source.keys.some((key) => keys.has(key.id));
                 return (
                     <div key={source.id} className="py-1">
-                        <label className="flex cursor-pointer items-center gap-2 py-1.5 text-sm font-medium">
-                            <Checkbox
-                                aria-label={source.name}
-                                checked={all || (partial ? 'indeterminate' : false)}
-                                onCheckedChange={() => toggle(source)}
-                            />
-                            <span className="truncate" title={source.name}>{source.name}</span>
-                        </label>
-                        <div className="grid grid-cols-1 gap-x-2 pl-5 sm:grid-cols-2">
-                            {source.keys.map((key) => (
-                                <label key={key.id} className="flex cursor-pointer items-center gap-2 py-1.5 text-xs">
-                                    <Checkbox
-                                        aria-label={source.name + ' · ' + key.name}
-                                        checked={all || keys.has(key.id)}
-                                        onCheckedChange={() => toggle(source, key.id)}
-                                    />
-                                    <span className="truncate" title={key.name}>{key.name}</span>
-                                </label>
-                            ))}
+                        <div className="flex items-center gap-2">
+                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1.5 text-sm font-medium">
+                                <Checkbox aria-label={source.name} checked={all || (partial ? 'indeterminate' : false)} onCheckedChange={() => toggle(source)} />
+                                <span className="truncate" title={source.name}>{source.name}</span>
+                            </label>
+                            <Button type="button" variant="ghost" size="xs" className="h-6 shrink-0 px-1 text-[10px]"
+                                aria-expanded={expanded.has(source.id)} onClick={() => setExpanded((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(source.id)) next.delete(source.id); else next.add(source.id);
+                                    return next;
+                                })}>
+                                {t('chooseKeys', { count: source.keys.length })}
+                                <ChevronRight className={cn('size-3 transition-transform', expanded.has(source.id) && 'rotate-90')} />
+                            </Button>
                         </div>
+                        {expanded.has(source.id) && <div className="pl-5">
+                            {source.keys.length > 8 && <Input value={search[source.id] ?? ''}
+                                onChange={(event) => setSearch((prev) => ({ ...prev, [source.id]: event.target.value }))}
+                                aria-label={t('searchKeys')} placeholder={t('searchKeys')} className="mb-1 h-6 rounded-lg text-xs" />}
+                            <div className="grid grid-cols-1 gap-x-2 sm:grid-cols-2">
+                                {source.keys.filter((key) => key.name.toLowerCase().includes((search[source.id] ?? '').trim().toLowerCase())).map((key) => (
+                                    <label key={key.id} className="flex min-w-0 cursor-pointer items-center gap-2 py-1.5 text-xs">
+                                        <Checkbox aria-label={source.name + ' · ' + key.name} checked={all || keys.has(key.id)} onCheckedChange={() => toggle(source, key.id)} />
+                                        <span className="truncate" title={key.name}>{key.name}</span>
+                                    </label>
+                                ))}
+                            </div>
+                        </div>}
                     </div>
                 );
             })}
@@ -220,6 +231,33 @@ export function MatchRules({ rules, onChange, counts, error, onRetry }: {
     );
 }
 
+function PreviewNode({ node, previousIds, removed = false }: { node: MemberNode; previousIds: Set<string>; removed?: boolean }) {
+    const t = useTranslations('group.form');
+    const [expanded, setExpanded] = useState(false);
+    const single = node.members.length === 1;
+    const added = node.members.filter((member) => !previousIds.has(member.id)).length;
+    return (
+        <div className={cn('rounded-lg', removed ? 'bg-destructive/5' : 'bg-background')}>
+            <div className="flex items-center gap-2 px-2.5 py-2">
+                {single ? <MemberInfo member={node.members[0]} /> : <NodeInfo node={node} />}
+                {removed ? <span className="text-xs text-destructive">{t('removed')}</span>
+                    : added > 0 && <span className="shrink-0 text-[10px] text-green-600 dark:text-green-400">{single ? t('added') : t('addedKeys', { count: added })}</span>}
+                {!single && <Button type="button" variant="ghost" size="xs" className="h-6 gap-0.5 px-1 text-[10px]"
+                    aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+                    {t('keyCount', { count: node.members.length })}<ChevronRight className={cn('size-3 transition-transform', expanded && 'rotate-90')} />
+                </Button>}
+            </div>
+            {!single && expanded && <div className="max-h-56 space-y-1 overflow-y-auto border-t border-border/40 px-3 py-1.5">
+                {node.members.map((member) => <div key={member.id} className="flex items-center gap-2 text-xs">
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={member.key_name}>{member.key_name}</span>
+                    {removed ? <span className="text-destructive">{t('removed')}</span>
+                        : !previousIds.has(member.id) && <span className="text-green-600 dark:text-green-400">{t('added')}</span>}
+                </div>)}
+            </div>}
+        </div>
+    );
+}
+
 export function MatchPreview({ members, original, excludedIds, grants, onRestore, matching, ready }: {
     members: SelectedMember[];
     original: SelectedMember[];
@@ -247,18 +285,8 @@ export function MatchPreview({ members, original, excludedIds, grants, onRestore
             {ready && (
                 <div className="space-y-1.5">
                     {members.length === 0 && <p className="py-3 text-center text-xs text-muted-foreground">{t('noMatches')}</p>}
-                    {members.map((member) => (
-                        <div key={member.id} className="flex items-center gap-2 rounded-lg bg-background px-2.5 py-2">
-                            <MemberInfo member={member} />
-                            {!previousIds.has(member.id) && <span className="text-xs text-green-600 dark:text-green-400">{t('added')}</span>}
-                        </div>
-                    ))}
-                    {removed.map((member) => (
-                        <div key={member.id} className="flex items-center gap-2 rounded-lg bg-destructive/5 px-2.5 py-2">
-                            <MemberInfo member={member} />
-                            <span className="text-xs text-destructive">{t('removed')}</span>
-                        </div>
-                    ))}
+                    {aggregateMembers(members).map((node) => <PreviewNode key={node.key} node={node} previousIds={previousIds} />)}
+                    {aggregateMembers(removed).map((node) => <PreviewNode key={'removed-' + node.key} node={node} previousIds={previousIds} removed />)}
                 </div>
             )}
             {excludedIds.length > 0 && (

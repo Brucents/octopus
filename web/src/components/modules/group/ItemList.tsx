@@ -1,24 +1,26 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Layers, GripVertical, X, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
-import {
-    DragDropContext,
-    Draggable,
-    Droppable,
-    type DraggableProvided,
-    type DropResult,
-} from '@hello-pangea/dnd';
+import { Layers, GripVertical, X, Trash2, ArrowUp, ArrowDown, ChevronRight } from 'lucide-react';
+import { DragDropContext, Draggable, Droppable, type DraggableProvided, type DropResult } from '@hello-pangea/dnd';
 import { motion, AnimatePresence } from 'motion/react';
+import { useTranslations } from 'use-intl';
+import type { Group, GroupKeyStrategy } from '@/api/group';
+import { Protocol } from '@/api/channel';
 import { cn } from '@/lib/utils';
 import { getModelIcon } from '@/lib/model-icons';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { IconButton } from '@/components/common/IconButton';
-import { useTranslations } from 'use-intl';
-import type { Group } from '@/api/group';
 import { MemberStatus } from './MemberStatus';
+import { KeyHealthPopover } from './KeyHealthPopover';
+import { aggregateMembers, flattenNodes, getNodeRuntimeStats, type MemberNode } from './utils';
 
 export interface SelectedMember {
     id: string;
     channel_grant_id: number;
+    channel_model_id: number;
+    channel_key_id: number;
     automatic: boolean;
     name: string;
     enabled: boolean;
@@ -29,29 +31,42 @@ export interface SelectedMember {
     item_id?: number;
 }
 
-export function MemberInfo({ member }: { member: SelectedMember }) {
+export function MemberInfo({ member, automaticLabel }: { member: SelectedMember; automaticLabel?: 'automatic' | 'manual' | 'mixed' }) {
     const t = useTranslations('group.form');
     const { Icon, className: iconClassName } = getModelIcon(member.name);
-    const source = member.key_name ? `${member.channel_name} · ${member.key_name}` : member.channel_name;
+    const source = member.key_name ? member.channel_name + ' · ' + member.key_name : member.channel_name;
     return (
         <>
             <Icon aria-hidden="true" className={cn('shrink-0', iconClassName)} width={18} height={18} />
             <div className="flex flex-col min-w-0 flex-1 gap-0.5">
                 <Tooltip>
                     <TooltipTrigger asChild>
-                        <span className="w-fit max-w-full text-sm font-medium truncate leading-tight">
-                            {member.name}
-                        </span>
+                        <span className="w-fit max-w-full text-sm font-medium truncate leading-tight">{member.name}</span>
                     </TooltipTrigger>
                     <TooltipContent side="top" sideOffset={10}>{member.name}</TooltipContent>
                 </Tooltip>
                 <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground leading-tight">
-                    <span className={cn('shrink-0', member.automatic && 'text-primary')}>{t(member.automatic ? 'automatic' : 'manual')}</span>
+                    <span className={cn('shrink-0', member.automatic && 'text-primary')}>{t(automaticLabel ?? (member.automatic ? 'automatic' : 'manual'))}</span>
                     <span className="truncate" title={source}>{source}</span>
                 </span>
             </div>
         </>
     );
+}
+
+export function NodeInfo({ node }: { node: MemberNode }) {
+    return <MemberInfo member={{ ...node.members[0], key_name: '', automatic: node.automatic === 'all' }}
+        automaticLabel={node.automatic === 'all' ? 'automatic' : node.automatic} />;
+}
+
+export function ProtocolTags({ protocols }: { protocols: number }) {
+    return [
+        { bit: Protocol.OpenAIChatCompletion, label: 'Chat' },
+        { bit: Protocol.OpenAIResponse, label: 'Response' },
+        { bit: Protocol.AnthropicMessage, label: 'Message' },
+    ].map(({ bit, label }) => (protocols & bit) !== 0 && (
+        <span key={bit} className="shrink-0 rounded border border-border/60 px-1 text-[10px] leading-4 text-muted-foreground">{label}</span>
+    ));
 }
 
 function reorderList<T>(list: T[], startIndex: number, endIndex: number): T[] {
@@ -61,246 +76,157 @@ function reorderList<T>(list: T[], startIndex: number, endIndex: number): T[] {
     return result;
 }
 
-// MemberItem 渲染可拖拽成员、编辑排序操作及删除确认状态。
-function MemberItem({
-    member,
-    members,
-    index,
-    onReorder,
-    onRemove,
-    onActivate,
-    isActive,
-    group,
-    now,
-    isRemoving,
-    showConfirmDelete = true,
-    layoutScope,
-    dnd,
-    isDragging,
-}: {
-    member: SelectedMember;
-    members: SelectedMember[]; // 完整成员顺序，用于首尾移动。
-    index: number; // 当前成员在排序数组中的位置。
-    onReorder: (members: SelectedMember[]) => void; // 更新成员顺序。
-    onRemove: (id: string) => void;
-    onActivate?: (itemId: number) => void;
-    isActive?: boolean;
-    group?: Group; // group 提供成员当前的冷却和亲和时间。
-    now: number; // now 是成员列表共享的当前 Unix 毫秒时间。
-    isRemoving?: boolean;
-    showConfirmDelete?: boolean;
-    layoutScope?: string;
-    dnd: DraggableProvided;
-    isDragging: boolean;
-}) {
-    const t = useTranslations('group');
-    const [confirmDelete, setConfirmDelete] = useState(false);
-    const isDisabled = member.enabled === false;
-
-    return (
-        <div
-            // DnD libraries provide imperative refs/props; the hook lint rule (`react-hooks/refs`)
-            // flags this pattern, but it's safe and required for correct drag behavior.
-            // eslint-disable-next-line react-hooks/refs
-            ref={dnd.innerRef}
-            // eslint-disable-next-line react-hooks/refs
-            {...dnd.draggableProps}
-            className={cn('rounded-lg grid transition-[grid-template-rows] duration-200', isRemoving ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]')}
-            // eslint-disable-next-line react-hooks/refs
-            style={{
-                /* eslint-disable-next-line react-hooks/refs */
-                ...(dnd.draggableProps?.style ?? {}),
-                ...(isDragging ? { zIndex: 50, boxShadow: '0 8px 32px rgba(0,0,0,0.15)' } : null),
-            }}
-        >
-            <div className={cn(
-                'flex items-center gap-2 rounded-lg bg-background px-2.5 py-2 select-none transition-[background-color,opacity] duration-200 relative overflow-hidden',
-                isRemoving && 'opacity-0',
-                isDisabled && 'opacity-60 grayscale',
-                onActivate && member.item_id !== undefined && 'cursor-pointer'
-            )}
-                onClick={() => member.item_id !== undefined && onActivate?.(member.item_id)}
-                onKeyDown={(event) => {
-                    if (event.target !== event.currentTarget || member.item_id === undefined || !onActivate || (event.key !== 'Enter' && event.key !== ' ')) return;
-                    event.preventDefault();
-                    onActivate(member.item_id);
-                }}
-                role={onActivate && member.item_id !== undefined ? 'button' : undefined}
-                tabIndex={onActivate && member.item_id !== undefined ? 0 : undefined}
-            >
-                <div
-                    className={cn(
-                        'p-0.5 rounded touch-none transition-colors',
-                        isDisabled
-                            ? 'cursor-grab active:cursor-grabbing hover:bg-muted/60'
-                            : 'cursor-grab active:cursor-grabbing hover:bg-muted'
-                    )}
-                    // eslint-disable-next-line react-hooks/refs
-                    {...dnd.dragHandleProps}
-                    onClick={(event) => event.stopPropagation()}
-                >
-                    <GripVertical className="size-3.5 text-muted-foreground" />
-                </div>
-
-                <MemberInfo member={member} />
-
-                {group && <MemberStatus group={group} itemId={member.item_id} now={now} active={isActive} activeClassName="p-1" />}
-
-                {!group && (
-                    <>
-                        <IconButton
-                            disabled={index === 0 || isRemoving || isDragging}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                onReorder(reorderList(members, index, 0));
-                            }}
-                            className="size-5 shrink-0 rounded hover:bg-muted"
-                        >
-                            <ArrowUp className="size-3" />
-                        </IconButton>
-                        <IconButton
-                            disabled={index === members.length - 1 || isRemoving || isDragging}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                onReorder(reorderList(members, index, members.length - 1));
-                            }}
-                            className="size-5 shrink-0 rounded hover:bg-muted"
-                        >
-                            <ArrowDown className="size-3" />
-                        </IconButton>
-                    </>
-                )}
-
-                {(!showConfirmDelete || !confirmDelete) && (
-                    <motion.button
-                        layoutId={`delete-btn-member-${layoutScope ?? 'default'}-${member.id}`}
-                        type="button"
-                        aria-label={t('form.removeMember', { model: member.name, channel: member.channel_name, key: member.key_name })}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            if (showConfirmDelete) setConfirmDelete(true);
-                            else onRemove(member.id);
-                        }}
-                        className="p-1 rounded hover:text-destructive transition-colors"
-                        transition={{ duration: 0.15 }}
-                        style={{ pointerEvents: 'auto' }}
-                    >
-                        <X className="size-3" />
-                    </motion.button>
-                )}
-
-                <AnimatePresence>
-                    {showConfirmDelete && confirmDelete && (
-                        <motion.div
-                            layoutId={`delete-btn-member-${layoutScope ?? 'default'}-${member.id}`}
-                            className="absolute inset-0 flex items-center justify-center gap-2 bg-destructive p-1.5 rounded-lg"
-                            onClick={(event) => event.stopPropagation()}
-                            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                        >
-                            <button
-                                type="button"
-                                aria-label={t('detail.actions.cancel')}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    setConfirmDelete(false);
-                                }}
-                                className="flex h-6 w-6 items-center justify-center rounded-md bg-destructive-foreground/20 text-destructive-foreground transition-all hover:bg-destructive-foreground/30 active:scale-95"
-                            >
-                                <X className="h-3 w-3" />
-                            </button>
-                            <button
-                                type="button"
-                                aria-label={t('detail.actions.confirmDelete')}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    onRemove(member.id);
-                                }}
-                                className="flex-1 h-6 flex items-center justify-center gap-1.5 rounded-md bg-destructive-foreground text-destructive text-xs font-semibold transition-all hover:bg-destructive-foreground/90 active:scale-[0.98]"
-                            >
-                                <Trash2 className="h-3 w-3" />
-                            </button>
-                        </motion.div>
-                    )}
-                </AnimatePresence>
-            </div>
-        </div>
-    );
-}
-
 interface MemberListProps {
     members: SelectedMember[];
     onReorder: (members: SelectedMember[]) => void;
     onRemove: (id: string) => void;
-    onActivate?: (itemId: number) => void;
-    activeItemId?: number;
-    group?: Group; // group 提供当前模式和成员运行状态。
-    now?: number; // now 是页面共享的当前 Unix 毫秒时间，仅展示运行态时需要。
-    /**
-     * When true, auto-scroll the list to bottom when a *new visible* member appears
-     * (i.e. a new member id is added). Useful in "editor" flows. Defaults to true.
-     */
+    onRemoveNode?: (node: MemberNode) => void;
+    onRemoveMembers?: (ids: string[]) => void;
+    onActivateNode?: (node: MemberNode) => void;
+    keyStrategy?: GroupKeyStrategy;
+    group?: Group;
+    now?: number;
     autoScrollOnAdd?: boolean;
     removingIds?: Set<string>;
-    /**
-     * When true, show a confirmation overlay before removing an item.
-     * When false, clicking the delete button removes the item immediately.
-     * Defaults to true.
-     */
     showConfirmDelete?: boolean;
     layoutScope?: string;
 }
 
-export function MemberList({
-    members: currentMembers,
-    onReorder,
-    onRemove,
-    onActivate,
-    activeItemId,
-    group,
-    now = 0,
-    autoScrollOnAdd = true,
-    removingIds = new Set(),
-    showConfirmDelete = true,
-    layoutScope: externalLayoutScope,
-}: MemberListProps) {
-    // 拖动时固定成员与索引，避免同步事件影响拖动目标。松手或取消后立即显示最新列表。
+/* eslint-disable react-hooks/refs -- DnD 的 imperative ref/props 是库要求的渲染接口。 */
+function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onRemoveMembers, onActivateNode,
+    keyStrategy, group, now, isRemoving, showConfirmDelete, layoutScope, dnd, isDragging }: {
+    node: MemberNode; nodes: MemberNode[]; index: number;
+    onReorder: MemberListProps['onReorder']; onRemove: MemberListProps['onRemove'];
+    onRemoveNode?: MemberListProps['onRemoveNode']; onRemoveMembers?: MemberListProps['onRemoveMembers'];
+    onActivateNode?: MemberListProps['onActivateNode']; keyStrategy: GroupKeyStrategy;
+    group?: Group; now: number; isRemoving: boolean; showConfirmDelete: boolean;
+    layoutScope: string; dnd: DraggableProvided; isDragging: boolean;
+}) {
+    const t = useTranslations('group');
+    const [confirmDelete, setConfirmDelete] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+    const [search, setSearch] = useState('');
+    const single = node.members.length === 1;
+    const member = node.members[0];
+    const isDisabled = node.members.every((current) => !current.enabled);
+    const active = group ? getNodeRuntimeStats(node, group, now).isActive : false;
+    const remove = () => {
+        if (single) onRemove(member.id);
+        else if (onRemoveNode) onRemoveNode(node);
+        else onRemoveMembers?.(node.members.map((current) => current.id));
+    };
+    const moveKey = (memberIndex: number, target: number) => onReorder(flattenNodes(nodes.map((current) => current.key === node.key
+        ? { ...current, members: reorderList(current.members, memberIndex, target) } : current)));
+    const canActivate = onActivateNode && group?.mode === 'manual';
+    const filteredMembers = node.members.map((current, memberIndex) => ({ current, memberIndex }))
+        .filter(({ current }) => current.key_name.toLowerCase().includes(search.trim().toLowerCase()));
+    return (
+        <div ref={dnd.innerRef} {...dnd.draggableProps}
+            className={cn('rounded-lg grid transition-[grid-template-rows] duration-200', isRemoving ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]')}
+            style={{ ...dnd.draggableProps.style, ...(isDragging ? { zIndex: 50, boxShadow: '0 8px 32px rgba(0,0,0,0.15)' } : null) }}>
+            <div className={cn('min-h-0 overflow-hidden rounded-lg bg-background transition-opacity duration-200', isRemoving && 'opacity-0')}>
+                <div className={cn('flex items-center gap-2 rounded-lg px-2.5 py-2 select-none relative overflow-hidden',
+                    isDisabled && 'opacity-60 grayscale', canActivate && 'cursor-pointer')}
+                    onClick={() => canActivate && onActivateNode(node)}
+                    onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget || !canActivate || (event.key !== 'Enter' && event.key !== ' ')) return;
+                        event.preventDefault(); onActivateNode(node);
+                    }} role={canActivate ? 'button' : undefined} tabIndex={canActivate ? 0 : undefined}>
+                    <div className="p-0.5 rounded touch-none transition-colors cursor-grab active:cursor-grabbing hover:bg-muted"
+                        {...dnd.dragHandleProps} onClick={(event) => event.stopPropagation()}>
+                        <GripVertical className="size-3.5 text-muted-foreground" />
+                    </div>
+                    {single ? <MemberInfo member={member} /> : <NodeInfo node={node} />}
+                    {group && !single && <KeyHealthPopover node={node} group={group} now={now} />}
+                    {group && <MemberStatus group={group} channelModelId={node.channel_model_id}
+                        itemId={single ? member.item_id : undefined} channelKeyId={single ? member.channel_key_id : undefined}
+                        now={now} active={active} activeClassName="p-1" />}
+                    {!group && <>
+                        {!single && <Button type="button" size="xs" variant="ghost" className="h-6 gap-0.5 px-1 text-[10px]"
+                            aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+                            {t('form.keyCount', { count: node.members.length })}<ChevronRight className={cn('size-3 transition-transform', expanded && 'rotate-90')} />
+                        </Button>}
+                        <IconButton aria-label={t('form.moveTop')} disabled={index === 0 || isRemoving || isDragging}
+                            onClick={() => onReorder(flattenNodes(reorderList(nodes, index, 0)))} className="size-5 shrink-0 rounded hover:bg-muted">
+                            <ArrowUp className="size-3" />
+                        </IconButton>
+                        <IconButton aria-label={t('form.moveBottom')} disabled={index === nodes.length - 1 || isRemoving || isDragging}
+                            onClick={() => onReorder(flattenNodes(reorderList(nodes, index, nodes.length - 1)))} className="size-5 shrink-0 rounded hover:bg-muted">
+                            <ArrowDown className="size-3" />
+                        </IconButton>
+                    </>}
+                    {(!showConfirmDelete || !confirmDelete) && <motion.button
+                        layoutId={'delete-btn-member-' + layoutScope + '-' + node.key} type="button"
+                        aria-label={single ? t('form.removeMember', { model: member.name, channel: member.channel_name, key: member.key_name })
+                            : t('form.removeNode', { model: node.model_name, channel: node.channel_name })}
+                        onClick={(event) => { event.stopPropagation(); if (showConfirmDelete) setConfirmDelete(true); else remove(); }}
+                        className="p-1 rounded hover:text-destructive transition-colors" transition={{ duration: 0.15 }} style={{ pointerEvents: 'auto' }}>
+                        <X className="size-3" />
+                    </motion.button>}
+                    <AnimatePresence>
+                        {showConfirmDelete && confirmDelete && <motion.div layoutId={'delete-btn-member-' + layoutScope + '-' + node.key}
+                            className="absolute inset-0 flex items-center justify-center gap-2 bg-destructive p-1.5 rounded-lg"
+                            onClick={(event) => event.stopPropagation()} transition={{ type: 'spring', stiffness: 400, damping: 30 }}>
+                            <button type="button" aria-label={t('detail.actions.cancel')} onClick={() => setConfirmDelete(false)}
+                                className="flex h-6 w-6 items-center justify-center rounded-md bg-destructive-foreground/20 text-destructive-foreground hover:bg-destructive-foreground/30">
+                                <X className="size-3" />
+                            </button>
+                            <button type="button" aria-label={t('detail.actions.confirmDelete')} onClick={remove}
+                                className="flex-1 h-6 flex items-center justify-center gap-1.5 rounded-md bg-destructive-foreground text-destructive text-xs font-semibold hover:bg-destructive-foreground/90">
+                                <Trash2 className="size-3" />
+                            </button>
+                        </motion.div>}
+                    </AnimatePresence>
+                </div>
+                {!group && !single && expanded && !isDragging && <div className="space-y-1 border-t border-border/40 px-2 py-1.5">
+                    {node.members.length > 5 && <Input value={search} onChange={(event) => setSearch(event.target.value)}
+                        placeholder={t('pool.searchKeys')} aria-label={t('pool.searchKeys')} className="h-6 rounded-lg text-xs" />}
+                    {keyStrategy === 'round_robin' && <p className="px-1 text-[10px] text-muted-foreground">{t('form.roundRobinOrderHint')}</p>}
+                    {!filteredMembers.length && <p className="py-2 text-center text-xs text-muted-foreground">{t('pool.empty')}</p>}
+                    {filteredMembers.map(({ current, memberIndex }) => (
+                        <div key={current.id} className="flex items-center gap-1.5 rounded px-1 py-1">
+                            <span className="min-w-0 flex-1 truncate text-xs" title={current.key_name}>{current.key_name}</span>
+                            <Badge variant="secondary" className="px-1 py-0 text-[10px]">{t(current.automatic ? 'form.automatic' : 'form.manual')}</Badge>
+                            <ProtocolTags protocols={current.protocols} />
+                            {keyStrategy === 'priority' && <>
+                                <IconButton aria-label={t('form.moveUp')} disabled={memberIndex === 0} className="size-5 shrink-0"
+                                    onClick={() => moveKey(memberIndex, memberIndex - 1)}><ArrowUp className="size-3" /></IconButton>
+                                <IconButton aria-label={t('form.moveDown')} disabled={memberIndex === node.members.length - 1} className="size-5 shrink-0"
+                                    onClick={() => moveKey(memberIndex, memberIndex + 1)}><ArrowDown className="size-3" /></IconButton>
+                            </>}
+                            <IconButton className="size-5 shrink-0 hover:text-destructive" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
+                                onClick={() => onRemove(current.id)}><X className="size-3" /></IconButton>
+                        </div>
+                    ))}
+                </div>}
+            </div>
+        </div>
+    );
+}
+/* eslint-enable react-hooks/refs */
+
+export function MemberList({ members: currentMembers, onReorder, onRemove, onRemoveNode, onRemoveMembers, onActivateNode,
+    keyStrategy = 'priority', group, now = 0, autoScrollOnAdd = true, removingIds = new Set(), showConfirmDelete = true,
+    layoutScope: externalLayoutScope }: MemberListProps) {
     const [dragMembers, setDragMembers] = useState<SelectedMember[]>();
     const members = dragMembers ?? currentMembers;
+    const nodes = aggregateMembers(members);
     const internalLayoutScope = useId();
     const layoutScope = externalLayoutScope ?? internalLayoutScope;
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const prevMemberCountRef = useRef<number>(0);
     const hasMountedRef = useRef(false);
-
-    const visibleCount = members.filter((m) => !removingIds.has(m.id)).length;
-    const isEmpty = visibleCount === 0;
+    const isEmpty = members.every((member) => removingIds.has(member.id));
     const t = useTranslations('group');
 
     useEffect(() => {
-        // Skip the initial mount so we don't auto-scroll on first render / initial data load.
-        if (!hasMountedRef.current) {
-            hasMountedRef.current = true;
-            prevMemberCountRef.current = members.length;
-            return;
-        }
-
-        if (!autoScrollOnAdd) {
-            prevMemberCountRef.current = members.length;
-            return;
-        }
-
-        const hasNewMember = members.length > prevMemberCountRef.current;
-
-        // Auto-scroll only when member count increases (i.e. added; not reorder / not "unhide").
-        if (hasNewMember) {
-            // Wait a tick for DOM/placeholder/layout to settle.
+        if (hasMountedRef.current && autoScrollOnAdd && members.length > prevMemberCountRef.current) {
             requestAnimationFrame(() => {
                 const el = scrollContainerRef.current;
-                if (!el) return;
-                el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
             });
         }
-
+        hasMountedRef.current = true;
         prevMemberCountRef.current = members.length;
     }, [members.length, autoScrollOnAdd]);
 
@@ -308,88 +234,32 @@ export function MemberList({
         setDragMembers(undefined);
         const { destination, source } = result;
         if (!destination || destination.index === source.index) return;
-        onReorder(reorderList(members, source.index, destination.index));
+        onReorder(flattenNodes(reorderList(nodes, source.index, destination.index)));
     };
-
+    const renderNode = (node: MemberNode, index: number, dnd: DraggableProvided, isDragging: boolean) => (
+        <MemberItem node={node} nodes={nodes} index={index} onReorder={onReorder} onRemove={onRemove}
+            onRemoveNode={onRemoveNode} onRemoveMembers={onRemoveMembers} onActivateNode={onActivateNode}
+            keyStrategy={keyStrategy} group={group} now={now} isRemoving={node.members.every((member) => removingIds.has(member.id))}
+            showConfirmDelete={showConfirmDelete} layoutScope={layoutScope} dnd={dnd} isDragging={isDragging} />
+    );
     return (
         <div className="relative h-full min-h-0">
-            <div
-                className={cn(
-                    'absolute inset-0 flex flex-col items-center justify-center gap-2 text-muted-foreground',
-                    'transition-opacity duration-200 ease-out',
-                    isEmpty ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                )}
-            >
-                <Layers className="size-10 opacity-40" />
-                <span className="text-sm">{t('card.empty')}</span>
+            <div className={cn('absolute inset-0 flex flex-col items-center justify-center gap-2 text-muted-foreground transition-opacity duration-200 ease-out',
+                isEmpty ? 'opacity-100' : 'opacity-0 pointer-events-none')}>
+                <Layers className="size-10 opacity-40" /><span className="text-sm">{t('card.empty')}</span>
             </div>
-
-            <div
-                className={cn(
-                    'h-full overflow-y-auto transition-opacity duration-200',
-                    isEmpty ? 'opacity-0' : 'opacity-100'
-                )}
-                ref={scrollContainerRef}
-            >
-                <DragDropContext
-                    onDragStart={() => setDragMembers(currentMembers)}
-                    onDragEnd={handleDragEnd}
-                >
-                    <Droppable
-                        droppableId={`members-${layoutScope}`}
-                        renderClone={(draggableProvided, snapshot, rubric) => (
-                            <MemberItem
-                                member={members[rubric.source.index]}
-                                members={members}
-                                index={rubric.source.index}
-                                onReorder={onReorder}
-                                onRemove={onRemove}
-                                onActivate={onActivate}
-                                isActive={members[rubric.source.index].item_id === activeItemId}
-                                group={group}
-                                now={now}
-                                isRemoving={false}
-                                showConfirmDelete={showConfirmDelete}
-                                layoutScope={layoutScope}
-                                dnd={draggableProvided}
-                                isDragging={snapshot.isDragging}
-                            />
-                        )}
-                    >
-                        {(droppableProvided) => (
-                            <div
-                                ref={droppableProvided.innerRef}
-                                {...droppableProvided.droppableProps}
-                                className="p-2 flex flex-col space-y-1.5"
-                            >
-                                {members.map((member, index) => (
-                                    <Draggable
-                                        key={member.id}
-                                        draggableId={member.id}
-                                        index={index}
-                                        isDragDisabled={removingIds.has(member.id)}
-                                    >
-                                        {(draggableProvided, snapshot) => (
-                                            <MemberItem
-                                                member={member}
-                                                members={members}
-                                                index={index}
-                                                onReorder={onReorder}
-                                                onRemove={onRemove}
-                                                onActivate={onActivate}
-                                                isActive={member.item_id === activeItemId}
-                                                group={group}
-                                                now={now}
-                                                isRemoving={removingIds.has(member.id)}
-                                                showConfirmDelete={showConfirmDelete}
-                                                layoutScope={layoutScope}
-                                                dnd={draggableProvided}
-                                                isDragging={snapshot.isDragging}
-                                            />
-                                        )}
+            <div className={cn('h-full overflow-y-auto transition-opacity duration-200', isEmpty ? 'opacity-0' : 'opacity-100')} ref={scrollContainerRef}>
+                <DragDropContext onDragStart={() => setDragMembers(currentMembers)} onDragEnd={handleDragEnd}>
+                    <Droppable droppableId={'members-' + layoutScope}
+                        renderClone={(provided, snapshot, rubric) => renderNode(nodes[rubric.source.index], rubric.source.index, provided, snapshot.isDragging)}>
+                        {(provided) => (
+                            <div ref={provided.innerRef} {...provided.droppableProps} className="p-2 flex flex-col space-y-1.5">
+                                {nodes.map((node, index) => (
+                                    <Draggable key={node.key} draggableId={node.key} index={index} isDragDisabled={node.members.some((member) => removingIds.has(member.id))}>
+                                        {(dnd, snapshot) => renderNode(node, index, dnd, snapshot.isDragging)}
                                     </Draggable>
                                 ))}
-                                {droppableProvided.placeholder}
+                                {provided.placeholder}
                             </div>
                         )}
                     </Droppable>

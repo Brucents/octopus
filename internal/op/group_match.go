@@ -70,7 +70,7 @@ func groupMatchRules(rules []model.GroupMatchRule, legacy string) []model.GroupM
 func groupGrantCandidates(tx *gorm.DB) ([]model.ChannelGrantCandidate, error) {
 	candidates := []model.ChannelGrantCandidate{}
 	err := tx.Table("channel_grants AS g").
-		Select("g.id, g.channel_key_id, m.channel_id, m.name AS model_name, k.name AS key_name").
+		Select("g.id, g.channel_model_id, g.channel_key_id, m.channel_id, m.name AS model_name, k.name AS key_name").
 		Joins("JOIN channel_models AS m ON m.id = g.channel_model_id").
 		Joins("JOIN channel_keys AS k ON k.id = g.channel_key_id AND k.channel_id = m.channel_id").
 		Scan(&candidates).Error
@@ -194,6 +194,10 @@ func resolveGroupMembers(tx *gorm.DB, group *model.Group, requested *[]model.Gro
 		}
 	}
 	items := make([]model.GroupItem, 0, len(base))
+	byGrant := make(map[int]model.ChannelGrantCandidate, len(grants))
+	for _, grant := range grants {
+		byGrant[grant.ID] = grant
+	}
 	for _, item := range base {
 		id := item.ChannelGrantID
 		if item.Automatic && (!matched[id] || excluded[id]) {
@@ -201,11 +205,28 @@ func resolveGroupMembers(tx *gorm.DB, group *model.Group, requested *[]model.Gro
 		}
 		delete(excluded, id)
 		delete(matched, id)
+		if grant, ok := byGrant[id]; ok {
+			item.ChannelModelID = grant.ChannelModelID
+			item.ChannelKeyID = grant.ChannelKeyID
+		}
 		items = append(items, item)
 	}
 	for _, id := range matches.GrantIDs {
 		if matched[id] && !excluded[id] {
-			items = append(items, model.GroupItem{ChannelGrantID: id, Automatic: true})
+			grant := byGrant[id]
+			item := model.GroupItem{ChannelGrantID: id, ChannelModelID: grant.ChannelModelID, ChannelKeyID: grant.ChannelKeyID, Automatic: true}
+			// 新凭据紧跟已有节点，避免自动匹配改变节点之间的优先级。
+			index := len(items)
+			for i, member := range items {
+				if member.ChannelModelID == item.ChannelModelID {
+					index = i + 1
+					for index < len(items) && items[index].ChannelModelID == item.ChannelModelID {
+						index++
+					}
+					break
+				}
+			}
+			items = slices.Insert(items, index, item)
 		}
 	}
 	for i := range items {

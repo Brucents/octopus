@@ -4,6 +4,7 @@ import { useTranslations } from 'use-intl';
 import { GroupCard } from './Card';
 import { CreateDialogContent } from './Create';
 import { useRuntimeClock } from './MemberStatus';
+import { getGroupRuntimeDeadline } from './utils';
 import { useGroupList } from '@/api/group';
 import { PageActions, usePageActionsStore } from '@/components/common/PageActions';
 import { VirtualizedGrid } from '@/components/common/VirtualizedGrid';
@@ -77,10 +78,7 @@ export function Group() {
             estimateItemHeight={520}
             getItemKey={(group) => group.id}
             renderItem={(group) => {
-                let deadline = group.runtime.affinity_until;
-                for (const cooldownUntil of Object.values(group.runtime.cooldowns)) {
-                    deadline = Math.max(deadline, cooldownUntil);
-                }
+                const deadline = getGroupRuntimeDeadline(group);
                 return <GroupCard group={group} now={deadline > runtimeNow ? runtimeNow : deadline} />;
             }}
         />

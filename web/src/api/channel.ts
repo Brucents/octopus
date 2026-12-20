@@ -28,6 +28,37 @@ export type ChannelKey = {
     enabled: boolean;
 };
 
+export type KeyHealthStatus = 'ok' | 'cooling' | 'invalid';
+
+export type KeyHealthState = {
+    channel_key_id: number;
+    channel_id: number;
+    status: KeyHealthStatus;
+    cooldown_until: number;
+    reason?: string;
+    updated_at: number;
+};
+
+export type ChannelHealthSummary = {
+    total: number;
+    available: number;
+    cooling: number;
+    invalid: number;
+    disabled: number;
+};
+
+export type ChannelKeyRuntime = {
+    id: number;
+    channel_id: number;
+    name: string;
+    masked_key: string;
+    enabled: boolean;
+    status: KeyHealthStatus;
+    cooldown_until: number;
+    reason?: string;
+    updated_at: number;
+};
+
 // ChannelGrant 是渠道内的一条上游授权：指定模型使用指定凭据时支持的协议集合，也是转发的最小单位。
 // 两侧按名称引用，读写同构：名称在渠道内唯一，新增的模型与凭据在后端同一事务内才分配主键，
 // 故提交侧只能按名称引用，读侧也随之给名称，页面无需在主键与名称之间翻译。
@@ -43,6 +74,8 @@ export type ChannelGrant = {
 // available 与分组成员同一口径，均由后端定稿，前后端不会各判一套。
 export type ChannelGrantCandidate = {
     id: number; // 授权主键，分组成员按它引用。
+    channel_model_id: number;
+    channel_key_id: number;
     channel_id: number;
     channel_name: string;
     model_name: string;
@@ -90,6 +123,7 @@ export type ChannelStats = StatsMetrics & {
     channel_name: string;
     enabled: boolean;
     models: ChannelModelStats[];
+    key_health_summary: ChannelHealthSummary;
 };
 
 // ChannelModelStatsFormatted 是单个渠道模型的展示用统计。
@@ -108,6 +142,7 @@ export type ChannelStatsFormatted = {
     enabled: boolean;
     models: ChannelModelStatsFormatted[];
     formatted: StatsMetricsFormatted;
+    key_health_summary: ChannelHealthSummary;
 };
 
 // FetchModelRequest 按指定凭据试拉上游模型列表。
@@ -115,7 +150,7 @@ export type ChannelStatsFormatted = {
 // 必须和保存后生效的完全一致，直接给编辑态即可，探测用不上的字段后端忽略。
 // 名称可为空：探测常发生在渠道尚未命名时，后端只要求地址非空。
 // 不带协议：后端一次同时探 OpenAI 与 Anthropic 两侧，协议支持由各侧响应决定。
-type FetchModelRequest = {
+export type FetchModelRequest = {
     channel: Omit<ChannelDetail, 'id' | 'keys' | 'models' | 'grants'>;
     key: string;
 };
@@ -147,6 +182,7 @@ const channelStatsFormattedQueryOptions = queryOptions({
         channel_id: item.channel_id,
         channel_name: item.channel_name,
         enabled: item.enabled,
+        key_health_summary: item.key_health_summary ?? { total: 0, available: 0, cooling: 0, invalid: 0, disabled: 0 },
         models: item.models.map((channelModel) => ({
             model_id: channelModel.model_id,
             model_name: channelModel.model_name,
@@ -161,6 +197,42 @@ const channelStatsFormattedQueryOptions = queryOptions({
 // useChannelStats 获取全部渠道及其模型的展示用统计, 也是渠道列表页的数据来源。
 export function useChannelStats(enabled = true) {
     return useQuery({ ...channelStatsFormattedQueryOptions, enabled });
+}
+
+export const channelHealthQueryKey = (id: number) => ['channels', 'health', id] as const;
+
+export function useChannelHealth(id: number | undefined, enabled = true) {
+    return useQuery({
+        queryKey: channelHealthQueryKey(id ?? 0),
+        queryFn: ({ signal }) => apiRequest<ChannelKeyRuntime[]>(`/api/v1/channel/${id}/health`, { signal }),
+        enabled: enabled && id !== undefined,
+        refetchOnMount: 'always',
+    });
+}
+
+// 仅更新已有的运行态条目；SSE 与人工恢复共用，较旧事件不覆盖新状态。
+export function applyKeyHealthUpdate(keys: ChannelKeyRuntime[] | undefined, state: KeyHealthState) {
+    return keys?.map((key) => key.id === state.channel_key_id && state.updated_at >= key.updated_at ? {
+        ...key,
+        status: state.status,
+        cooldown_until: state.cooldown_until,
+        reason: state.reason,
+        updated_at: state.updated_at,
+    } : key);
+}
+
+export function useResetKeyHealth() {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: (keyId: number) =>
+            apiRequest<KeyHealthState>(`/api/v1/channel/key/${keyId}/reset-health`, { method: 'POST' }),
+        onSuccess: (state) => {
+            queryClient.setQueryData<ChannelKeyRuntime[]>(channelHealthQueryKey(state.channel_id),
+                (current) => applyKeyHealthUpdate(current, state));
+            queryClient.invalidateQueries({ queryKey: ['channels', 'stats'] });
+            queryClient.invalidateQueries({ queryKey: ['groups'] });
+        },
+    });
 }
 
 /**
@@ -295,7 +367,10 @@ export function useEnableChannel() {
  */
 export function useFetchModel() {
     return useMutation({
-        mutationFn: (data: FetchModelRequest) =>
-            apiRequest<FetchModel[]>('/api/v1/channel/fetch-model', { method: 'POST', body: data }),
+        mutationFn: (data: FetchModelRequest) => fetchChannelModels(data),
     });
+}
+
+export function fetchChannelModels(data: FetchModelRequest, signal?: AbortSignal) {
+    return apiRequest<FetchModel[]>('/api/v1/channel/fetch-model', { method: 'POST', body: data, signal });
 }

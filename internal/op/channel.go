@@ -13,6 +13,7 @@ import (
 	"github.com/bestruirui/octopus/internal/utils/cache"
 	"github.com/charmbracelet/log"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -307,6 +308,46 @@ func ChannelGet(id int) (model.Channel, error) {
 	return channel, nil
 }
 
+// ChannelKeysByChannel 按名称返回渠道凭据的独立副本。
+func ChannelKeysByChannel(channelID int) []model.ChannelKey {
+	keys := make([]model.ChannelKey, 0)
+	for _, key := range ChannelKeysAll() {
+		if key.ChannelID == channelID {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// ChannelKeyGet 返回指定凭据的读取副本。
+func ChannelKeyGet(id int) (model.ChannelKey, bool) {
+	key, ok := channelKeyCache.Get(id)
+	return channelKeySnapshot(key), ok
+}
+
+// ChannelKeysAll 返回全部凭据的读取副本，供运行态统计使用。
+func ChannelKeysAll() []model.ChannelKey {
+	keys := make([]model.ChannelKey, 0, channelKeyCache.Len())
+	for _, key := range channelKeyCache.GetAll() {
+		keys = append(keys, channelKeySnapshot(key))
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Name != keys[j].Name {
+			return keys[i].Name < keys[j].Name
+		}
+		return keys[i].ID < keys[j].ID
+	})
+	return keys
+}
+
+func channelKeySnapshot(key model.ChannelKey) model.ChannelKey {
+	if key.KeyID != nil {
+		id := *key.KeyID
+		key.KeyID = &id
+	}
+	return key
+}
+
 // ChannelGrantGet 返回可用于转发的渠道授权, 并补齐其模型与凭据。
 // 凭据被停用, 以及模型, 凭据缺失时一律返回错误, 使调用方拿到的授权必然可直接转发, 无需再逐项检查。
 // 授权本身没有停用状态: 不再授权就删掉该组合, 无需保留一行停用记录。
@@ -350,14 +391,15 @@ func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 			continue
 		}
 		candidates = append(candidates, model.ChannelGrantCandidate{
-			ID:           grant.ID,
-			ChannelKeyID: channelKey.ID,
-			ChannelID:    channel.ID,
-			ChannelName:  channel.Name,
-			ModelName:    channelModel.Name,
-			KeyName:      channelKey.Name,
-			Protocols:    grant.Protocols,
-			Available:    channel.Enabled && channelKey.Enabled,
+			ID:             grant.ID,
+			ChannelModelID: channelModel.ID,
+			ChannelKeyID:   channelKey.ID,
+			ChannelID:      channel.ID,
+			ChannelName:    channel.Name,
+			ModelName:      channelModel.Name,
+			KeyName:        channelKey.Name,
+			Protocols:      grant.Protocols,
+			Available:      channel.Enabled && channelKey.Enabled,
 		})
 	}
 	sortGrantCandidates(candidates)
@@ -757,14 +799,39 @@ func normalizedPath(value, fallback string) (string, error) {
 	return value, nil
 }
 
-// clearActiveItems 清理引用待删除授权的分组当前项。
+// clearActiveItems 将待删除的手动当前项顺延到同节点的首个存活成员。
 // grants 既可以是授权主键切片, 也可以是筛选授权主键的子查询, 由调用方按删除的是授权, 模型还是凭据给出。
 func clearActiveItems(tx *gorm.DB, grants any) error {
-	itemIDs := tx.Model(&model.GroupItem{}).Select("id").Where("channel_grant_id IN (?)", grants)
-	if err := tx.Model(&model.Group{}).
-		Where("active_item_id IN (?)", itemIDs).
-		Update("active_item_id", 0).Error; err != nil {
-		return fmt.Errorf("failed to clear active items: %w", err)
+	var active []struct {
+		GroupID        int
+		ChannelModelID int
+		Mode           model.GroupMode
+	}
+	if err := tx.Table("? AS gr", clause.Table{Name: "groups"}).
+		Select("gr.id AS group_id, g.channel_model_id, gr.mode").
+		Joins("JOIN group_items AS i ON i.id = gr.active_item_id").
+		Joins("JOIN channel_grants AS g ON g.id = i.channel_grant_id").
+		Where("i.channel_grant_id IN (?)", grants).Scan(&active).Error; err != nil {
+		return fmt.Errorf("failed to load active items: %w", err)
+	}
+	for _, current := range active {
+		var replacement []int
+		if current.Mode != model.GroupModeFailover {
+			if err := tx.Table("group_items AS i").Select("i.id").
+				Joins("JOIN channel_grants AS g ON g.id = i.channel_grant_id").
+				Where("i.group_id = ? AND g.channel_model_id = ?", current.GroupID, current.ChannelModelID).
+				Where("i.channel_grant_id NOT IN (?)", grants).
+				Order("i.priority ASC, i.id ASC").Limit(1).Scan(&replacement).Error; err != nil {
+				return fmt.Errorf("failed to load surviving active item: %w", err)
+			}
+		}
+		itemID := 0
+		if len(replacement) > 0 {
+			itemID = replacement[0]
+		}
+		if err := tx.Model(&model.Group{}).Where("id = ?", current.GroupID).Update("active_item_id", itemID).Error; err != nil {
+			return fmt.Errorf("failed to clear active items: %w", err)
+		}
 	}
 	return nil
 }

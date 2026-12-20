@@ -57,7 +57,7 @@ func GroupListModel() []string {
 }
 
 // GroupGetByName 返回客户端模型名称对应的分组配置, 供转发选路使用。
-// 渠道或凭据被禁用及授权两侧缺失的成员不参与选路, 重新可用后会在下一轮读取时自动恢复。
+// 不可用成员保留节点位置，由 Relay 过滤，手动模式仍可定位其余存活凭据。
 func GroupGetByName(name string) (model.Group, error) {
 	groupID, ok := groupNameIndex.Get(name)
 	if !ok {
@@ -71,7 +71,6 @@ func GroupGetByName(name string) (model.Group, error) {
 	group.MatchRules = nil
 	group.ExcludedGrantIDs = nil
 	group = groupSnapshot(group)
-	group.Items = slices.DeleteFunc(group.Items, func(item model.GroupItem) bool { return !item.Available })
 	return group, nil
 }
 
@@ -86,10 +85,14 @@ func GroupCreate(req *model.GroupCreateRequest, ctx context.Context) (*model.Gro
 		MatchRules:       groupMatchRules(req.MatchRules, req.MatchRegex),
 		ExcludedGrantIDs: req.ExcludedGrantIDs,
 		Mode:             req.Mode,
+		KeyStrategy:      req.KeyStrategy,
 		RelayConfig:      req.RelayConfig,
 	}
 	if group.Mode == "" {
 		group.Mode = model.GroupModeManual
+	}
+	if group.KeyStrategy == "" {
+		group.KeyStrategy = model.GroupKeyStrategyPriority
 	}
 	model.NormalizeGroupRelayConfig(&group.RelayConfig)
 	groupWriteMu.Lock()
@@ -130,6 +133,13 @@ func GroupUpdate(id int, req *model.GroupUpdateRequest, ctx context.Context) (*m
 		group.Mode = *req.Mode
 		fields = append(fields, "mode")
 	}
+	if req.KeyStrategy != nil {
+		group.KeyStrategy = *req.KeyStrategy
+		if group.KeyStrategy == "" {
+			group.KeyStrategy = model.GroupKeyStrategyPriority
+		}
+		fields = append(fields, "key_strategy")
+	}
 	if req.RelayConfig != nil {
 		group.RelayConfig = *req.RelayConfig
 		model.NormalizeGroupRelayConfig(&group.RelayConfig)
@@ -149,13 +159,28 @@ func GroupUpdate(id int, req *model.GroupUpdateRequest, ctx context.Context) (*m
 	}
 	// 卡片只提交要移除的成员 ID。按锁内的最新成员计算差集，删除重试也不会影响后来重新加入的同名成员。
 	requested := req.Items
-	if req.RemoveItemID != nil {
+	if req.RemoveItemID != nil || req.RemoveItemIDs != nil {
+		if req.RemoveItemID != nil && req.RemoveItemIDs != nil {
+			return nil, fmt.Errorf("remove_item_ids cannot be combined with remove_item_id")
+		}
+		field := "remove_item_ids"
+		removeIDs := req.RemoveItemIDs
+		if req.RemoveItemID != nil {
+			field, removeIDs = "remove_item_id", []int{*req.RemoveItemID}
+		}
 		if requested != nil || req.ExcludedGrantIDs != nil {
-			return nil, fmt.Errorf("remove_item_id cannot be combined with items or excluded_grant_ids")
+			return nil, fmt.Errorf("%s cannot be combined with items or excluded_grant_ids", field)
+		}
+		removed := make(map[int]bool, len(removeIDs))
+		for _, itemID := range removeIDs {
+			if itemID <= 0 {
+				return nil, fmt.Errorf("%s must contain positive item IDs", field)
+			}
+			removed[itemID] = true
 		}
 		kept := make([]model.GroupItemInput, 0, len(group.Items))
 		for _, item := range group.Items {
-			if item.ID != *req.RemoveItemID {
+			if !removed[item.ID] {
 				kept = append(kept, model.GroupItemInput{ChannelGrantID: item.ChannelGrantID})
 			}
 		}
@@ -205,8 +230,21 @@ func GroupUpdate(id int, req *model.GroupUpdateRequest, ctx context.Context) (*m
 // 按授权主键保留已有成员的 ID，重排或切换来源时不会重置路由状态。
 func syncGroupItems(tx *gorm.DB, group *model.Group, previous []model.GroupItem) error {
 	existing := make(map[int]model.GroupItem, len(previous))
+	activeModelID := 0
 	for _, item := range previous {
 		existing[item.ChannelGrantID] = item
+		if item.ID == group.ActiveItemID {
+			activeModelID = item.ChannelModelID
+			if activeModelID == 0 {
+				var modelIDs []int
+				if err := tx.Model(&model.ChannelGrant{}).Where("id = ?", item.ChannelGrantID).Pluck("channel_model_id", &modelIDs).Error; err != nil {
+					return fmt.Errorf("failed to load active node: %w", err)
+				}
+				if len(modelIDs) > 0 {
+					activeModelID = modelIDs[0]
+				}
+			}
+		}
 	}
 	var added []*model.GroupItem
 	for i := range group.Items {
@@ -237,6 +275,24 @@ func syncGroupItems(tx *gorm.DB, group *model.Group, previous []model.GroupItem)
 		deleted = append(deleted, item.ID)
 		if item.ID == group.ActiveItemID {
 			group.ActiveItemID = 0
+		}
+	}
+	if group.ActiveItemID == 0 && activeModelID != 0 && group.Mode != model.GroupModeFailover {
+		grantIDs := make([]int, 0, len(group.Items))
+		for _, item := range group.Items {
+			grantIDs = append(grantIDs, item.ChannelGrantID)
+		}
+		var grants []model.ChannelGrant
+		if len(grantIDs) > 0 {
+			if err := tx.Where("id IN ? AND channel_model_id = ?", grantIDs, activeModelID).Find(&grants).Error; err != nil {
+				return fmt.Errorf("failed to load active node members: %w", err)
+			}
+		}
+		for _, item := range group.Items {
+			if slices.ContainsFunc(grants, func(grant model.ChannelGrant) bool { return grant.ID == item.ChannelGrantID }) {
+				group.ActiveItemID = item.ID
+				break
+			}
 		}
 	}
 	if err := tx.Delete(&model.GroupItem{}, deleted).Error; err != nil {
@@ -304,6 +360,10 @@ func sortGroupItems(items []model.GroupItem) {
 // 可用性在此一次定稿: 渠道与凭据均启用且模型, 凭据均存在时可转发, 否则仍列出该成员但标记不可用,
 // 由此界面无需再按渠道列表回查, 也不会出现前后端各判一套的分歧。
 func groupSnapshot(group model.Group) model.Group {
+	if group.KeyStrategy == "" {
+		group.KeyStrategy = model.GroupKeyStrategyPriority
+	}
+	model.NormalizeGroupRelayConfig(&group.RelayConfig)
 	group.MatchRules = append([]model.GroupMatchRule{}, group.MatchRules...)
 	for i := range group.MatchRules {
 		rule := &group.MatchRules[i]
@@ -314,10 +374,13 @@ func groupSnapshot(group model.Group) model.Group {
 	// 成员恒为数组: 读取侧承诺该字段不为 null, 空分组也要给出空数组。
 	group.Items = append(make([]model.GroupItem, 0, len(group.Items)), group.Items...)
 	for i := range group.Items {
+		group.Items[i].Available = false
 		grant, ok := channelGrantCache.Get(group.Items[i].ChannelGrantID)
 		if !ok {
 			continue
 		}
+		group.Items[i].ChannelModelID = grant.ChannelModelID
+		group.Items[i].ChannelKeyID = grant.ChannelKeyID
 		group.Items[i].Protocols = grant.Protocols
 		channelModel, modelOK := channelModelCache.Get(grant.ChannelModelID)
 		channelKey, keyOK := channelKeyCache.Get(grant.ChannelKeyID)

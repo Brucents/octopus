@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/bestruirui/octopus/internal/model"
 	"github.com/bestruirui/octopus/internal/rhttp"
@@ -85,8 +86,11 @@ func sendPassthrough(ctx context.Context, format llm.APIFormat, raw *httpclient.
 	response, err := httpclient.NewHttpClientWithClient(httpClient).Do(ctx, request)
 	if err != nil {
 		var failure *httpclient.Error
-		if errors.As(err, &failure) && len(failure.Body) > 0 {
-			return nil, fmt.Errorf("%w: %s", err, failure.Body)
+		if errors.As(err, &failure) {
+			if len(failure.Body) > 0 {
+				err = fmt.Errorf("%w: %s", err, failure.Body)
+			}
+			return nil, &upstreamError{StatusCode: failure.StatusCode, Body: string(failure.Body), RetryAfter: parseRetryAfter(failure.Headers.Get("Retry-After"), time.Now()), Err: err}
 		}
 		return nil, err
 	}
@@ -120,9 +124,9 @@ func sendPassthroughStream(ctx context.Context, format llm.APIFormat, request *h
 		failure, readErr := io.ReadAll(response.Body)
 		response.Body.Close()
 		if readErr != nil {
-			return nil, readErr
+			return nil, &upstreamError{StatusCode: response.StatusCode, Body: string(failure), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"), time.Now()), Err: readErr}
 		}
-		return nil, fmt.Errorf("upstream responded %s: %s", response.Status, failure)
+		return nil, &upstreamError{StatusCode: response.StatusCode, Body: string(failure), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"), time.Now()), Err: fmt.Errorf("upstream responded %s: %s", response.Status, failure)}
 	}
 
 	events := httpclient.NewDefaultSSEDecoder(ctx, response.Body)
@@ -253,6 +257,8 @@ type conversionMiddleware struct {
 	format                   llm.APIFormat // 上游渠道协议, 用于校验统一响应终态。
 	userAgent                string        // 客户端原始 User-Agent, 转换后的请求不保留它, 需在出站请求上重建。
 	rawBody                  []byte        // 上游非流式响应或错误的原始正文。
+	statusCode               int           // 跨协议转换前的上游 HTTP 错误状态码。
+	retryAfter               time.Duration // 上游响应头中的凭据冷却时间。
 	usage                    *llm.Usage    // 非流式统一响应中确认的用量。
 	committed                bool          // 流式结果已移交消费方, 停止预读拦截并由消费方归还连接。
 }
@@ -270,6 +276,8 @@ func (m *conversionMiddleware) OnOutboundRawError(_ context.Context, err error) 
 	var failure *httpclient.Error
 	if errors.As(err, &failure) {
 		m.rawBody = slices.Clone(failure.Body)
+		m.statusCode = failure.StatusCode
+		m.retryAfter = parseRetryAfter(failure.Headers.Get("Retry-After"), time.Now())
 	}
 }
 
@@ -342,7 +350,10 @@ func sendConverted(ctx context.Context, format llm.APIFormat, raw *httpclient.Re
 	result, err := processor.Process(ctx, raw)
 	if err != nil {
 		if len(middleware.rawBody) > 0 {
-			return nil, fmt.Errorf("%w: %s", err, middleware.rawBody)
+			err = fmt.Errorf("%w: %s", err, middleware.rawBody)
+		}
+		if middleware.statusCode != 0 {
+			return nil, &upstreamError{StatusCode: middleware.statusCode, Body: string(middleware.rawBody), RetryAfter: middleware.retryAfter, Err: err}
 		}
 		return nil, err
 	}

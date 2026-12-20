@@ -14,6 +14,7 @@ import { ChannelForm } from './Form';
 import { useTranslations } from 'use-intl';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { Switch } from '@/components/ui/switch';
+import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { useState } from 'react';
 
@@ -26,6 +27,7 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
     // 弹窗默认展示统计, 编辑入口在统计视图的头部; 关闭后下次打开仍回到统计, 故点卡片时复位。
     const [openInEditing, setOpenInEditing] = useState(false);
     const metrics = channel.formatted;
+    const health = channel.key_health_summary;
 
     // 列表布局的统计项, 缺少 unit 时只显示数值
     const listMetrics: { icon: React.ReactNode; label: string; value: string | number; unit?: string }[] = [
@@ -73,6 +75,18 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
                             </TooltipContent>
                         </Tooltip>
                         <div className="flex shrink-0 items-center gap-1">
+                            {health.cooling + health.invalid > 0 && (
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <Badge variant="outline" className={`mr-1 tabular-nums ${health.invalid > 0 || health.available === 0
+                                            ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                                            : 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400'}`}>
+                                            {health.available}/{health.total}
+                                        </Badge>
+                                    </TooltipTrigger>
+                                    <TooltipContent>{t('keyHealth', { available: health.available, cooling: health.cooling, invalid: health.invalid, disabled: health.disabled })}</TooltipContent>
+                                </Tooltip>
+                            )}
                             <Switch
                                 checked={channel.enabled}
                                 onCheckedChange={handleEnableChange}

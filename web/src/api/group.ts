@@ -1,12 +1,13 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useDebounce } from '@uidotdev/usehooks';
 import { useEffect } from 'react';
-import { channelGrantListQueryOptions } from './channel';
+import { applyKeyHealthUpdate, channelGrantListQueryOptions, channelHealthQueryKey, type ChannelKeyRuntime, type KeyHealthState } from './channel';
 import { apiRequest, queryClient } from './client';
 import { groupListQueryOptions } from './queries';
 
 // GroupMode 表示分组的手动或故障转移路由模式。
 export type GroupMode = 'manual' | 'failover';
+export type GroupKeyStrategy = 'priority' | 'round_robin';
 
 // GroupRelayConfig 保存分组 Relay 配置。
 export interface GroupRelayConfig {
@@ -16,6 +17,7 @@ export interface GroupRelayConfig {
     member_stream_first_event_timeout_seconds: number;
     member_cooldown_seconds: number;
     member_affinity_seconds: number;
+    key_cooldown_seconds: number;
 }
 
 // GroupItem 是分组内一条可路由的成员，对应一条渠道授权。
@@ -24,6 +26,8 @@ export interface GroupItem {
     id: number;
     group_id: number;
     channel_grant_id: number;
+    channel_model_id: number;
+    channel_key_id: number;
     automatic: boolean;
     priority: number;
     channel_id: number;
@@ -59,8 +63,12 @@ export interface GroupRuntime {
     group_id: number;
     current_item_id: number;
     probe_item_id: number;
+    current_model_id: number;
+    probe_model_id: number;
     affinity_until: number;
     cooldowns: Record<number, number>;
+    node_cooldowns: Record<number, number>;
+    key_health: Record<number, KeyHealthState>;
 }
 
 // Group 是客户端模型名称对应的渠道分组。
@@ -70,6 +78,7 @@ export interface Group {
     match_rules: GroupMatchRule[];
     excluded_grant_ids: number[];
     mode: GroupMode;
+    key_strategy: GroupKeyStrategy;
     relay_config: GroupRelayConfig;
     items: GroupItem[]; // 恒为数组，后端读取侧承诺不为 null。
     runtime: GroupRuntime; // 随分组一并返回；当前成员一律读 runtime.current_item_id。
@@ -87,6 +96,7 @@ export interface GroupCreateRequest {
     match_rules: GroupMatchRule[];
     excluded_grant_ids: number[];
     mode: GroupMode;
+    key_strategy: GroupKeyStrategy;
     relay_config: GroupRelayConfig;
     items: GroupItemInput[];
 }
@@ -95,7 +105,19 @@ export interface GroupCreateRequest {
 // 只提交发生变化的字段；当前成员是分组的普通字段，与其余变更共用本请求。
 export interface GroupUpdateRequest extends Partial<GroupCreateRequest> {
     remove_item_id?: number; // 移除单项时仅提交成员 ID。
+    remove_item_ids?: number[];
     active_item_id?: number; // 手动模式指定的当前成员，0 表示取消选择。
+}
+
+// 凭据健康跨分组共享；只更新引用该凭据的缓存，并忽略旧事件。
+export function applyGroupKeyHealthUpdate(group: Group | undefined, update: KeyHealthState) {
+    if (!group?.items.some((item) => item.channel_key_id === update.channel_key_id)) return group;
+    const existing = group.runtime.key_health?.[update.channel_key_id];
+    if (existing && existing.updated_at > update.updated_at) return group;
+    const keyHealth = { ...group.runtime.key_health };
+    if (update.status === 'ok') delete keyHealth[update.channel_key_id];
+    else keyHealth[update.channel_key_id] = update;
+    return { ...group, runtime: { ...group.runtime, key_health: keyHealth } };
 }
 
 // writeGroupCache 把一份分组写回列表与详情两处缓存，已存在则替换，不存在则插入。
@@ -171,7 +193,7 @@ let groupEventSource: EventSource | null = null;
 let groupEventRefCount = 0; // 当前订阅该连接的组件数量，归零时关闭连接。
 
 // useGroupEventStream 订阅分组的变更事件与运行状态增量，并写回列表与详情两处缓存。
-function useGroupEventStream(enabled: boolean) {
+export function useGroupEventStream(enabled: boolean) {
     useEffect(() => {
         if (!enabled) return;
 
@@ -194,13 +216,24 @@ function useGroupEventStream(enabled: boolean) {
                     current && { ...current, runtime: update }
                 );
             });
+            source.addEventListener('key_health', (event) => {
+                const update = JSON.parse((event as MessageEvent<string>).data) as KeyHealthState;
+                queryClient.setQueryData<ChannelKeyRuntime[]>(channelHealthQueryKey(update.channel_id),
+                    (current) => applyKeyHealthUpdate(current, update));
+                queryClient.invalidateQueries({ queryKey: ['channels', 'stats'] });
+                queryClient.setQueryData(groupListQueryOptions.queryKey, (current: Group[] | undefined) =>
+                    current?.map((group) => applyGroupKeyHealthUpdate(group, update) as Group)
+                );
+                queryClient.setQueriesData<Group>({ queryKey: ['groups', 'detail'] },
+                    (current) => applyGroupKeyHealthUpdate(current, update));
+            });
             // 渠道变动和导入会同时影响候选授权、规则范围、预览及多个分组。
             const refreshSources = async () => {
                 // 首次加载尚无缓存时，直接失效会复用变更前的请求，导致选择器与预览不一致。
-                const grants = { queryKey: channelGrantListQueryOptions.queryKey };
                 const groups = { queryKey: ['groups'] };
-                await Promise.all([queryClient.cancelQueries(grants), queryClient.cancelQueries(groups)]);
-                await Promise.all([queryClient.invalidateQueries(grants), queryClient.invalidateQueries(groups)]);
+                const channels = { queryKey: ['channels'] };
+                await Promise.all([queryClient.cancelQueries(channels), queryClient.cancelQueries(groups)]);
+                await Promise.all([queryClient.invalidateQueries(groups), queryClient.invalidateQueries(channels)]);
             };
             source.addEventListener('sources', refreshSources);
             // 后端不保留事件历史，重连时补齐断线期间的变更。

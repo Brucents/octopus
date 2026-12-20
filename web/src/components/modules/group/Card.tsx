@@ -10,7 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { SelectedMember } from './ItemList';
 import { MemberList } from './ItemList';
 import { GroupEditor } from './Editor';
-import { memberInput } from './utils';
+import { getMemberRuntimeState, getNodeRuntimeStats, memberInput, type MemberNode } from './utils';
 import {
     MorphingDialog,
     MorphingDialogContainer,
@@ -39,6 +39,7 @@ function EditDialogContent({ group, displayMembers, isSubmitting, onSubmit }: Ed
                     match_rules: group.match_rules,
                     excluded_grant_ids: group.excluded_grant_ids,
                     mode: group.mode,
+                    key_strategy: group.key_strategy,
                     relay_config: group.relay_config,
                     members: displayMembers,
                 }}
@@ -67,6 +68,8 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
         (group.items || []).map((item) => ({
             id: String(item.channel_grant_id),
             channel_grant_id: item.channel_grant_id,
+            channel_model_id: item.channel_model_id,
+            channel_key_id: item.channel_key_id,
             automatic: item.automatic,
             name: item.model_name,
             enabled: item.available,
@@ -98,14 +101,23 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
         updateGroup.mutate({ id: group.id, remove_item_id: member.item_id }, { onSuccess, onError });
     }, [displayMembers, group.id, updateGroup, onSuccess, onError]);
 
-    // 点击当前成员即取消选择, 提交 0。
-    const handleActivate = useCallback((itemId: number) => {
+    const handleRemoveNode = useCallback((node: MemberNode) => {
+        const itemIds = node.members.flatMap((member) => member.item_id ? [member.item_id] : []);
+        if (!itemIds.length || updateGroup.isPending) return;
+        updateGroup.mutate({ id: group.id, remove_item_ids: itemIds }, { onSuccess, onError });
+    }, [group.id, updateGroup, onSuccess, onError]);
+
+    // 手动选择锁定整个渠道模型池，再次点击该节点取消选择。
+    const handleActivateNode = useCallback((node: MemberNode) => {
         if (group.mode !== 'manual' || activateItem.isPending) return;
+        const active = getNodeRuntimeStats(node, group, now).isActive;
+        const member = node.members.find((current) => getMemberRuntimeState(current, group, now).status === 'ok') ?? node.members[0];
+        if (member.item_id === undefined) return;
         activateItem.mutate(
-            { id: group.id, active_item_id: itemId === group.runtime.current_item_id ? 0 : itemId },
+            { id: group.id, active_item_id: active ? 0 : member.item_id },
             { onSuccess, onError },
         );
-    }, [activateItem, group.id, group.mode, group.runtime.current_item_id, onError, onSuccess]);
+    }, [activateItem, group, now, onError, onSuccess]);
 
     const handleSubmitEdit = useCallback((values: GroupCreateRequest, membersEdited: boolean, onDone: () => void) => {
         const payload: GroupUpdateRequest & { id: number } = { id: group.id };
@@ -113,13 +125,15 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
         if (values.name !== group.name) payload.name = values.name;
         if (JSON.stringify(values.match_rules) !== JSON.stringify(group.match_rules)) payload.match_rules = values.match_rules;
         if (values.mode !== group.mode) payload.mode = values.mode;
+        if (values.key_strategy !== group.key_strategy) payload.key_strategy = values.key_strategy;
         if (
             values.relay_config.member_max_attempts !== group.relay_config.member_max_attempts ||
             values.relay_config.member_retry_interval_seconds !== group.relay_config.member_retry_interval_seconds ||
             values.relay_config.member_non_stream_response_timeout_seconds !== group.relay_config.member_non_stream_response_timeout_seconds ||
             values.relay_config.member_stream_first_event_timeout_seconds !== group.relay_config.member_stream_first_event_timeout_seconds ||
             values.relay_config.member_cooldown_seconds !== group.relay_config.member_cooldown_seconds ||
-            values.relay_config.member_affinity_seconds !== group.relay_config.member_affinity_seconds
+            values.relay_config.member_affinity_seconds !== group.relay_config.member_affinity_seconds ||
+            values.relay_config.key_cooldown_seconds !== group.relay_config.key_cooldown_seconds
         ) payload.relay_config = values.relay_config;
         // 仅改规则时由服务端同步，避免把预览中失配的自动项误记为人工排除。
         if (membersEdited) payload.items = values.items;
@@ -217,8 +231,8 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                     members={pendingOrder ?? displayMembers}
                     onReorder={submitOrder}
                     onRemove={handleRemoveMember}
-                    onActivate={group.mode === 'manual' ? handleActivate : undefined}
-                    activeItemId={group.runtime.current_item_id}
+                    onRemoveNode={handleRemoveNode}
+                    onActivateNode={group.mode === 'manual' ? handleActivateNode : undefined}
                     group={group}
                     now={now}
                     autoScrollOnAdd={false}

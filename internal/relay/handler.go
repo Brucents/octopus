@@ -81,8 +81,10 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 		}
 		request := newRequestState(c.Request.Context(), metadata.Model, reasoningEffort, group.ID, requestProtocol, string(raw.Body), c.GetInt("api_key_id"))
 		ctx := request.requestCtx
-		failedItemID := 0 // 当前累计连续失败次数的成员 ID。
-		failures := 0     // 该成员包含首次请求的连续失败次数。
+		triedItems := make(map[int]bool)
+		brokenItems := make(map[int]bool) // 本轮授权缺失或不可用的成员，不能作为重试候选。
+		triedNodes := make(map[int]bool)
+		nodeAttempts := make(map[int]int) // 单次请求在各渠道模型节点内的失败次数。
 
 		for {
 			if ctx.Err() != nil {
@@ -99,10 +101,16 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				continue
 			}
 
-			// 手动模式取人工指定的成员, 故障转移模式按优先级选择未禁用且不在冷却中的成员。
+			// 先选节点再选健康凭据，优先使用未尝试的凭据，节点额度耗尽后再切换。
 			// 没有目标时等待重新选择, 期间人工切换渠道, 补齐成员或成员冷却到期即可让请求继续。
-			item := pickGroupItem(group)
+			item := pickGroupItem(group, triedItems, brokenItems, triedNodes)
 			if item.ID == 0 {
+				if len(triedItems) > 0 || len(brokenItems) > 0 || len(triedNodes) > 0 {
+					clear(triedItems)
+					clear(brokenItems)
+					clear(triedNodes)
+					clear(nodeAttempts)
+				}
 				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
 					return
 				}
@@ -113,9 +121,8 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			// ChannelGrantGet 一次校验齐这几种情况, 取到的授权必然可直接转发, 无需再逐项检查。
 			grant, err := op.ChannelGrantGet(item.ChannelGrantID)
 			if err != nil {
-				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
-					return
-				}
+				brokenItems[item.ID] = true
+				releaseRouteProbe(group, item.ID)
 				continue
 			}
 			channelModel := grant.ChannelModel
@@ -123,11 +130,15 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 
 			// 成员指向的渠道已被删除时同样等待, 该成员可能很快被改回可用渠道。
 			channel, err := op.ChannelGet(channelModel.ChannelID)
-			if err != nil {
-				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
-					return
-				}
+			if err != nil || !channel.Enabled {
+				triedNodes[item.ChannelModelID] = true
+				releaseRouteProbe(group, item.ID)
 				continue
+			}
+			// 节点仍有尝试额度时可沿用原凭据，重复请求同一凭据前等待重试间隔。
+			if triedItems[item.ID] && !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
+				releaseRouteProbe(group, item.ID)
+				return
 			}
 
 			// 将分组成员配置的真实模型写入本轮上游请求。
@@ -166,10 +177,10 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			var result *upstreamResponse
 			if err == nil {
 				timeoutSeconds := group.RelayConfig.MemberNonStreamResponseTimeoutSeconds // 非流式等待完整响应, 流式分支限制首个可提交响应的等待时间。
-				timeoutErr := errors.New("upstream non-stream response timeout")          // 具体错误用于区分超时与人工中止。
+				timeoutErr := errNonStreamResponseTimeout                                 // 具体错误用于区分超时与人工中止。
 				if metadata.Streaming {
 					timeoutSeconds = group.RelayConfig.MemberStreamFirstEventTimeoutSeconds
-					timeoutErr = errors.New("upstream stream first event timeout")
+					timeoutErr = errStreamFirstEventTimeout
 				}
 				// 计时器取消本轮上下文, 让等待 HTTP 响应或暂存启动事件的调用及时返回。
 				timeoutTimer := time.AfterFunc(time.Duration(timeoutSeconds)*time.Second, func() {
@@ -218,20 +229,12 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
 				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
 
-				// 成员改变时重新开始累计该成员在本请求内的连续失败次数。
-				if failedItemID == item.ID {
-					failures++
-				} else {
-					failedItemID = item.ID
-					failures = 1
+				triedItems[item.ID] = true
+				nodeAttempts[item.ChannelModelID]++
+				if recordRouteFailure(group, item.ID, nodeAttempts[item.ChannelModelID], err) {
+					triedNodes[item.ChannelModelID] = true
 				}
-				// 达到总尝试次数时成员进入冷却并立即重新选路, 否则等待后重试。
-				if recordRouteFailure(group, item.ID, failures) {
-					continue
-				}
-				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
-					return
-				}
+				// 换另一把 Key 或切下一节点都立即执行，所有候选耗尽后才等待新一轮。
 				continue
 			}
 			// 记录本轮已经取得可提交的上游响应。

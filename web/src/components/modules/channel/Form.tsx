@@ -102,7 +102,10 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
         if (!canSubmit) return;
         const detail = toChannelDetail(state, channel?.id ?? 0);
         if (channel) {
-            updateChannel.mutate(detail, { onSuccess: () => setIsOpen(false) });
+            updateChannel.mutate(detail, {
+                onSuccess: () => setIsOpen(false),
+                onError: (error) => toast.error(error.message),
+            });
         } else {
             createChannel.mutate(detail, {
                 onSuccess: () => setIsOpen(false),
@@ -144,7 +147,7 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
             </nav>
 
             <div className="flex-1 min-w-0 flex flex-col min-h-0">
-                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-1">
+                <div className={`flex-1 min-h-0 p-1 ${step === 'keys' || step === 'grants' ? 'overflow-hidden' : 'overflow-y-auto overscroll-contain'}`}>
                     {step === 'preset' && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             {CHANNEL_PRESETS.map((preset) => (

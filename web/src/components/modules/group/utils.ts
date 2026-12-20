@@ -1,5 +1,95 @@
-import type { GroupItemInput, GroupMatchRule } from '@/api/group';
+import type { Group, GroupItemInput, GroupMatchRule } from '@/api/group';
 import type { SelectedMember } from './ItemList';
+
+export type MemberNode = {
+    key: string;
+    channel_model_id: number;
+    channel_id: number;
+    channel_name: string;
+    model_name: string;
+    members: SelectedMember[];
+    automatic: 'all' | 'mixed' | 'manual';
+};
+
+export const memberNodeKey = (member: SelectedMember) => member.channel_model_id > 0
+    ? String(member.channel_model_id)
+    : `${member.channel_id}:${member.name}`;
+
+// 与 Relay orderedNodes 一致：首次出现决定节点位置，节点内沿用成员顺序。
+export function aggregateMembers(members: SelectedMember[]): MemberNode[] {
+    const nodes = new Map<string, MemberNode>();
+    for (const member of members) {
+        const key = memberNodeKey(member);
+        let node = nodes.get(key);
+        if (!node) {
+            node = { key, channel_model_id: member.channel_model_id, channel_id: member.channel_id,
+                channel_name: member.channel_name, model_name: member.name, members: [],
+                automatic: member.automatic ? 'all' : 'manual' };
+            nodes.set(key, node);
+        } else if ((node.automatic === 'all' && !member.automatic) || (node.automatic === 'manual' && member.automatic)) {
+            node.automatic = 'mixed';
+        }
+        node.members.push(member);
+    }
+    return [...nodes.values()];
+}
+
+export function flattenNodes(nodes: MemberNode[]): SelectedMember[] {
+    return nodes.flatMap((node) => node.members);
+}
+
+// 批量加入已有节点末尾，保持节点之间的优先级，也保留批次内的凭据顺序。
+export function insertMembers(members: SelectedMember[], additions: SelectedMember[]): SelectedMember[] {
+    const next = [...members];
+    const selected = new Set(members.map((member) => member.id));
+    for (const member of additions) {
+        if (selected.has(member.id)) continue;
+        const key = memberNodeKey(member);
+        let index = next.length;
+        for (let i = 0; i < next.length; i++) {
+            if (memberNodeKey(next[i]) !== key) continue;
+            index = i + 1;
+            while (index < next.length && memberNodeKey(next[index]) === key) index++;
+            break;
+        }
+        next.splice(index, 0, member);
+        selected.add(member.id);
+    }
+    return next;
+}
+
+export function getMemberRuntimeState(member: SelectedMember, group: Group, now: number) {
+    const health = group.runtime.key_health?.[member.channel_key_id];
+    const cooldownUntil = Math.max(health?.status === 'cooling' ? health.cooldown_until : 0,
+        member.item_id === undefined ? 0 : (group.runtime.cooldowns?.[member.item_id] ?? 0));
+    const status: 'disabled' | 'invalid' | 'cooling' | 'ok' = !member.enabled ? 'disabled' : health?.status === 'invalid' ? 'invalid'
+        : cooldownUntil > now ? 'cooling' : 'ok';
+    const canReset = member.enabled && (health?.status === 'invalid'
+        || (health?.status === 'cooling' && health.cooldown_until > now));
+    return { status, cooldownUntil, reason: health?.reason, canReset };
+}
+
+export function getNodeRuntimeStats(node: MemberNode, group: Group, now: number) {
+    const stats = { total: node.members.length, available: 0, cooling: 0, invalid: 0, disabled: 0 };
+    for (const member of node.members) {
+        const { status } = getMemberRuntimeState(member, group, now);
+        if (status === 'ok') stats.available++;
+        else stats[status]++;
+    }
+    const isActive = group.runtime.current_model_id > 0
+        ? group.runtime.current_model_id === node.channel_model_id
+        : node.members.some((member) => member.item_id !== undefined && member.item_id === group.runtime.current_item_id);
+    return { ...stats, isActive,
+        nodeCooldownUntil: group.mode === 'failover' ? (group.runtime.node_cooldowns?.[node.channel_model_id] ?? 0) : 0,
+        affinityUntil: group.mode === 'failover' && isActive ? group.runtime.affinity_until : 0 };
+}
+
+export function getGroupRuntimeDeadline(group: Group): number {
+    const { runtime } = group;
+    return Math.max(0, ...Object.values(runtime.cooldowns ?? {}),
+        ...Object.values(runtime.key_health ?? {}).map((health) => health.cooldown_until),
+        ...(group.mode === 'failover' ? [runtime.affinity_until, ...Object.values(runtime.node_cooldowns ?? {})] : []));
+}
 
 export function memberInput({ channel_grant_id, automatic }: SelectedMember): GroupItemInput {
     return { channel_grant_id, automatic };
@@ -13,12 +103,9 @@ export function missingScope(rule: GroupMatchRule) {
     return rule.scope !== 'all' && !rule.channel_ids.length && !rule.key_ids.length;
 }
 
-// 已有成员保持原位置与手动/自动来源，按渠道授权顺序向末尾追加新命中项。
 export function previewMembers(
-    members: SelectedMember[],
-    grants: Map<number, SelectedMember> | undefined,
-    matchedIds: Set<number>,
-    excludedIds: number[],
+    members: SelectedMember[], grants: Map<number, SelectedMember> | undefined,
+    matchedIds: Set<number>, excludedIds: number[],
 ) {
     const excluded = new Set(excludedIds);
     const next: SelectedMember[] = [];
@@ -28,13 +115,14 @@ export function previewMembers(
         const grant = grants?.get(id);
         if (grants && !grant) continue;
         if (member.automatic && (!matchedIds.has(id) || excluded.has(id))) continue;
-        next.push(grant ? { ...grant, automatic: member.automatic } : member);
+        next.push(grant ? { ...member, ...grant, automatic: member.automatic } : member);
         selected.add(id);
     }
+    const additions: SelectedMember[] = [];
     for (const id of matchedIds) {
         if (selected.has(id) || excluded.has(id)) continue;
         const grant = grants?.get(id);
-        if (grant) next.push({ ...grant, automatic: true });
+        if (grant) additions.push({ ...grant, automatic: true });
     }
-    return next;
+    return insertMembers(next, additions);
 }

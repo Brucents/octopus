@@ -15,6 +15,8 @@ import { cn } from '@/lib/utils';
 import { CopyIconButton } from '@/components/common/CopyButton';
 import { toast } from 'sonner';
 import { MemberStatus } from '@/components/modules/group/MemberStatus';
+import { PoolHealthBadge } from '@/components/modules/group/KeyHealthPopover';
+import { aggregateMembers, getMemberRuntimeState, getNodeRuntimeStats } from '@/components/modules/group/utils';
 import {
     MorphingDialog,
     MorphingDialogTrigger,
@@ -295,23 +297,33 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                 </div>
                             ) : (
                                 <div className="divide-y divide-border">
-                                    {activeGroup.items.map((item) => {
-                                        const { Icon: ItemIcon, className: itemIconClassName } = getModelIcon(item.model_name);
+                                    {aggregateMembers(activeGroup.items.map((item) => ({
+                                        id: String(item.channel_grant_id), channel_grant_id: item.channel_grant_id,
+                                        channel_model_id: item.channel_model_id, channel_key_id: item.channel_key_id,
+                                        automatic: item.automatic, name: item.model_name, enabled: item.available,
+                                        channel_id: item.channel_id, channel_name: item.channel_name,
+                                        key_name: item.key_name, protocols: item.protocols, item_id: item.id,
+                                    }))).map((node) => {
+                                        const { Icon: ItemIcon, className: itemIconClassName } = getModelIcon(node.model_name);
+                                        const stats = getNodeRuntimeStats(node, activeGroup, now);
+                                        const single = node.members.length === 1;
+                                        const member = node.members[0];
+                                        const target = node.members.find((current) => getMemberRuntimeState(current, activeGroup, now).status === 'ok') ?? member;
                                         const itemCurrent = switchingItemId !== null
-                                            ? item.id === switchingItemId
-                                            : activeGroup.runtime.current_item_id === item.id;
+                                            ? node.members.some((current) => current.item_id === switchingItemId)
+                                            : stats.isActive;
                                         return (
                                             <button
-                                                key={item.id}
+                                                key={node.key}
                                                 type="button"
                                                 aria-pressed={itemCurrent}
                                                 disabled={activeGroup.mode === 'failover' || switchingItemId !== null || stopRequest.isPending}
                                                 onClick={async () => {
-                                                    if (activeGroup.mode === 'failover') return;
-                                                    setSwitchingItemId(item.id);
-                                                    const isCurrent = activeGroup.runtime.current_item_id === item.id;
+                                                    if (activeGroup.mode === 'failover' || target.item_id === undefined) return;
+                                                    const isCurrent = stats.isActive;
+                                                    setSwitchingItemId(isCurrent ? 0 : target.item_id);
                                                     try {
-                                                        await updateActiveItem.mutateAsync({ id: activeGroup.id, active_item_id: isCurrent ? 0 : item.id });
+                                                        await updateActiveItem.mutateAsync({ id: activeGroup.id, active_item_id: isCurrent ? 0 : target.item_id });
                                                         if (log.sending) {
                                                             await stopRequest.mutateAsync({ requestId: log.id, round: log.round });
                                                         }
@@ -326,14 +338,15 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                             >
                                                 <ItemIcon aria-hidden="true" className={itemIconClassName} width={20} height={20} />
                                                 <span className="min-w-0 flex-1">
-                                                    <span className="block truncate font-semibold text-foreground">
-                                                        {item.model_name}
-                                                    </span>
+                                                    <span className="block truncate font-semibold text-foreground">{node.model_name}</span>
                                                     <span className="block truncate text-[11px] text-muted-foreground">
-                                                        {item.key_name ? `${item.channel_name} · ${item.key_name}` : item.channel_name}
+                                                        {single && member.key_name ? node.channel_name + ' · ' + member.key_name : node.channel_name}
                                                     </span>
                                                 </span>
-                                                <MemberStatus group={activeGroup} itemId={item.id} now={now} active={itemCurrent} />
+                                                {!single && <PoolHealthBadge {...stats} />}
+                                                <MemberStatus group={activeGroup} channelModelId={node.channel_model_id}
+                                                    itemId={single ? member.item_id : undefined} channelKeyId={single ? member.channel_key_id : undefined}
+                                                    now={now} active={itemCurrent} />
                                             </button>
                                         );
                                     })}

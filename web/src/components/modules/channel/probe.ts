@@ -1,54 +1,182 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import { useTranslations } from 'use-intl';
-import { useFetchModel } from '@/api/channel';
+import { fetchChannelModels, type ChannelKey } from '@/api/channel';
 import { grantKey, toChannelConfig, type ChannelFormState } from './state';
 
-// useModelProbe 按凭据探测上游模型列表, 供模型页与凭据页共用。
-// 两侧并发探测与协议位判定都在后端完成, 此处只负责转圈状态, 结果并入表单和结果提示。
-export function useModelProbe() {
+// 仅供编辑态使用，不表示 Relay 中的凭据健康。
+export type ProbeStatus = {
+    status: 'idle' | 'probing' | 'ok' | 'failed';
+    count?: number;
+    error?: string;
+};
+
+type FormSetter = Dispatch<SetStateAction<ChannelFormState>>;
+type ProbeTask = { key: ChannelKey; controller: AbortController; invalidated: boolean };
+type BatchProgress = { running: boolean; total: number; completed: number; succeeded: number; failed: number };
+type Batch = { controller: AbortController; tasks: ProbeTask[]; silent: boolean };
+const emptyProgress: BatchProgress = { running: false, total: 0, completed: 0, succeeded: 0, failed: 0 };
+
+export function useModelProbe(enabled = true) {
     const t = useTranslations('channel.form');
-    const fetchModel = useFetchModel();
-    const [pendingKey, setPendingKey] = useState<string | null>(null); // 正在探测的凭据名称, 只转动该行的图标。
+    const [probeMap, setProbeMap] = useState<Record<string, ProbeStatus>>({});
+    const [batchProgress, setBatchProgress] = useState<BatchProgress>(emptyProgress);
+    const tasks = useRef(new Set<ProbeTask>());
+    const batch = useRef<Batch | null>(null);
+    const active = useRef(false);
 
-    // probe 探测指定凭据可用的模型, 结果并入模型集合与授权表。
-    // 上游未返回但本地已有的模型保留: 静默删除会打断正在使用该模型的路由。
-    const probe = async (
-        state: ChannelFormState,
-        setState: (next: ChannelFormState) => void,
-        keyName: string,
-    ) => {
-        // 模型页的刷新按钮不按凭据禁用, 选中的凭据可能还没填 Key, 在此挡掉空请求。
-        const channelKey = state.keys.find((k) => k.name === keyName);
-        if (!channelKey || channelKey.key.trim() === '') return;
+    // 关闭弹窗或离开凭据步骤时立刻取消，包括队列中尚未开始的请求。
+    useEffect(() => {
+        active.current = enabled;
+        const activeTasks = tasks.current;
+        return () => {
+            active.current = false;
+            if (batch.current) {
+                batch.current.silent = true;
+                batch.current.controller.abort();
+            }
+            for (const task of activeTasks) task.controller.abort();
+        };
+    }, [enabled]);
 
-        setPendingKey(keyName);
+    const run = async (state: ChannelFormState, setState: FormSetter, task: ProbeTask) => {
+        const { key, controller } = task;
+        if (task.invalidated || controller.signal.aborted) return { status: 'cancelled' as const };
         try {
-            // 探测用的地址, 路径, 代理和过滤表达式必须和保存后生效的完全一致, 否则这里探到的模型
-            // 与实际转发时能用的模型会不一样; 故与提交共用同一份配置, 探测用不上的字段由后端忽略。
-            const fetched = await fetchModel.mutateAsync({
-                channel: toChannelConfig(state),
-                key: channelKey.key.trim(),
+            const fetched = await fetchChannelModels({ channel: toChannelConfig(state), key: key.key.trim() }, controller.signal);
+            if (controller.signal.aborted || task.invalidated || !active.current) return { status: 'cancelled' as const };
+            if (fetched.length === 0) throw new Error(t('modelRefreshEmpty'));
+            setState((prev) => {
+                // 名称、ID 与凭据值均须匹配。改名、删除、重新创建或替换凭据后，旧结果不能写入授权。
+                if (controller.signal.aborted || task.invalidated || !prev.keys.some((current) =>
+                    current.id === key.id && current.name === key.name && current.key === key.key)) return prev;
+                const models = new Set(prev.models);
+                const grants = new Map(prev.grants);
+                for (const { name, protocols } of fetched) {
+                    models.add(name);
+                    const mapKey = grantKey(name, key.name);
+                    grants.set(mapKey, (grants.get(mapKey) ?? 0) | protocols);
+                }
+                return { ...prev, models: [...models], grants };
             });
-            if (fetched.length === 0) {
-                toast.warning(t('modelRefreshEmpty'));
-                return;
-            }
-            const models = [...state.models];
-            const grants = new Map(state.grants);
-            for (const { name, protocols } of fetched) {
-                if (!models.includes(name)) models.push(name);
-                const mapKey = grantKey(name, channelKey.name);
-                grants.set(mapKey, (grants.get(mapKey) ?? 0) | protocols);
-            }
-            setState({ ...state, models, grants });
-            toast.success(t('modelRefreshSuccess', { count: fetched.length }));
+            setProbeMap((prev) => task.invalidated ? prev : { ...prev, [key.name]: { status: 'ok', count: fetched.length } });
+            return { status: 'ok' as const, count: fetched.length };
         } catch (error) {
-            toast.error(t('modelRefreshFailed'), { description: String(error) });
-        } finally {
-            setPendingKey(null);
+            if (controller.signal.aborted || task.invalidated || !active.current) return { status: 'cancelled' as const };
+            const message = (error instanceof Error ? error.message : String(error))
+                .replaceAll(key.key.trim(), '[redacted]').replace(/\s+/g, ' ').slice(0, 240);
+            setProbeMap((prev) => task.invalidated ? prev : { ...prev, [key.name]: { status: 'failed', error: message } });
+            return { status: 'failed' as const, error: message };
         }
     };
 
-    return { probe, pendingKey };
+    const probe = async (state: ChannelFormState, setState: FormSetter, keyName: string) => {
+        if (!enabled || batch.current || tasks.current.size > 0 || !state.base_url.trim()) return;
+        const key = state.keys.find((item) => item.name === keyName && item.key.trim());
+        if (!key) return;
+        const task: ProbeTask = { key: { ...key }, controller: new AbortController(), invalidated: false };
+        tasks.current.add(task);
+        setProbeMap((prev) => ({ ...prev, [keyName]: { status: 'probing' } }));
+        try {
+            const result = await run(state, setState, task);
+            if (result.status === 'ok') toast.success(t('modelRefreshSuccess', { count: result.count }));
+            else if (result.status === 'failed') {
+                if (result.error === t('modelRefreshEmpty')) toast.warning(t('modelRefreshEmpty'));
+                else toast.error(t('modelRefreshFailed'), { description: result.error });
+            }
+        } finally {
+            tasks.current.delete(task);
+        }
+    };
+
+    const startBatch = async (state: ChannelFormState, setState: FormSetter, keyNames: string[]) => {
+        if (!enabled || batch.current || tasks.current.size > 0 || !state.base_url.trim()) return;
+        const names = new Set(keyNames);
+        const targets = state.keys.filter((key) => names.has(key.name) && key.key.trim());
+        if (targets.length === 0) return;
+        const current: Batch = {
+            controller: new AbortController(),
+            tasks: targets.map((key) => ({ key: { ...key }, controller: new AbortController(), invalidated: false })),
+            silent: false,
+        };
+        batch.current = current;
+        const progress: BatchProgress = { ...emptyProgress, running: true, total: targets.length };
+        setBatchProgress({ ...progress });
+        setProbeMap((prev) => {
+            const next = { ...prev };
+            for (const key of targets) next[key.name] = { status: 'probing' };
+            return next;
+        });
+        const abortTasks = () => current.tasks.forEach((task) => task.controller.abort());
+        current.controller.signal.addEventListener('abort', abortTasks, { once: true });
+        let cursor = 0;
+        const worker = async () => {
+            while (!current.controller.signal.aborted && cursor < current.tasks.length) {
+                const task = current.tasks[cursor++];
+                tasks.current.add(task);
+                const result = await run(state, setState, task);
+                tasks.current.delete(task);
+                if (result.status === 'ok') { progress.succeeded++; progress.completed++; }
+                else if (result.status === 'failed') { progress.failed++; progress.completed++; }
+                if (active.current && batch.current === current) setBatchProgress({ ...progress });
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+        current.controller.signal.removeEventListener('abort', abortTasks);
+        if (batch.current !== current) return;
+        batch.current = null;
+        if (!active.current) return;
+        setBatchProgress({ ...progress, running: false });
+        setProbeMap((prev) => {
+            const next = { ...prev };
+            for (const task of current.tasks) {
+                if (!task.invalidated && next[task.key.name]?.status === 'probing') next[task.key.name] = { status: 'idle' };
+            }
+            return next;
+        });
+        if (!current.silent) {
+            const message = t(current.controller.signal.aborted ? 'batchProbeStopped' : 'batchProbeComplete', {
+                succeeded: progress.succeeded, failed: progress.failed,
+            });
+            if (progress.failed > 0 || current.controller.signal.aborted) toast.warning(message);
+            else toast.success(message);
+        }
+    };
+
+    const stopBatch = () => batch.current?.controller.abort();
+
+    // 修改身份时连尚未开始的任务一起失效；已完成的记录可随改名保留。
+    const invalidateTasks = (names: Set<string>) => {
+        const pending = [...tasks.current, ...(batch.current?.tasks ?? [])];
+        for (const task of pending) {
+            if (!names.has(task.key.name)) continue;
+            task.invalidated = true;
+            task.controller.abort();
+        }
+    };
+
+    const renameProbeKey = (from: string, to: string) => {
+        invalidateTasks(new Set([from]));
+        setProbeMap((prev) => {
+            const next = { ...prev };
+            const previous = next[from];
+            delete next[from];
+            if (previous) next[to] = previous.status === 'probing' ? { status: 'idle' } : previous;
+            return next;
+        });
+    };
+
+    const removeProbeKeys = (names: string[]) => {
+        invalidateTasks(new Set(names));
+        setProbeMap((prev) => {
+            const next = { ...prev };
+            for (const name of names) delete next[name];
+            return next;
+        });
+    };
+
+    return {
+        probe, startBatch, stopBatch, probeMap, batchProgress, renameProbeKey, removeProbeKeys,
+        clearBatchProgress: () => setBatchProgress(emptyProgress),
+    };
 }
