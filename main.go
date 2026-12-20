@@ -2,7 +2,7 @@ package main
 
 import "github.com/bestruirui/octopus/cmd"
 
-// Version v0.13.13
+// Version v1.0.0
 
 func main() {
 	cmd.Execute()
