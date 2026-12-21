@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bestruirui/octopus/internal/model"
+	"github.com/bestruirui/octopus/internal/utils/xstrings"
 	"github.com/dlclark/regexp2"
 	"gorm.io/gorm"
 )
@@ -25,7 +26,7 @@ func GroupMatchSources() []model.GroupMatchSource {
 		if list == nil {
 			list = []model.GroupMatchKey{}
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+		sort.Slice(list, func(i, j int) bool { return xstrings.CompareNatural(list[i].Name, list[j].Name) < 0 })
 		sources = append(sources, model.GroupMatchSource{ID: channel.ID, Name: channel.Name, Keys: list})
 	}
 	sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })

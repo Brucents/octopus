@@ -11,6 +11,7 @@ import (
 	"github.com/bestruirui/octopus/internal/db"
 	"github.com/bestruirui/octopus/internal/model"
 	"github.com/bestruirui/octopus/internal/utils/cache"
+	"github.com/bestruirui/octopus/internal/utils/xstrings"
 	"github.com/charmbracelet/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -346,7 +347,7 @@ func ChannelKeysAll() []model.ChannelKey {
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		if keys[i].Name != keys[j].Name {
-			return keys[i].Name < keys[j].Name
+			return xstrings.CompareNatural(keys[i].Name, keys[j].Name) < 0
 		}
 		return keys[i].ID < keys[j].ID
 	})
@@ -566,7 +567,7 @@ func channelDetail(channel model.Channel) model.ChannelDetail {
 			keyNameByID[channelKey.ID] = channelKey.Name
 		}
 	}
-	sort.Slice(detail.Keys, func(i, j int) bool { return detail.Keys[i].Name < detail.Keys[j].Name })
+	sort.Slice(detail.Keys, func(i, j int) bool { return xstrings.CompareNatural(detail.Keys[i].Name, detail.Keys[j].Name) < 0 })
 
 	detail.Models = make([]model.ChannelModelConfig, 0)
 	modelNameByID := make(map[int]string)

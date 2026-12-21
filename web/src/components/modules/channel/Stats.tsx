@@ -454,7 +454,7 @@ function ChannelKeyHealthList({ keys, loading, error, retry }: {
     const priority = { invalid: 0, cooling: 1, ok: 2, disabled: 3 };
     const term = (keys?.length ?? 0) > 8 ? search.trim().toLowerCase() : '';
     const visibleKeys = (keys ?? []).filter((key) => (filter === 'all' || runtimeStatus(key, now) === filter)
-        && key.name.toLowerCase().includes(term)).sort((a, b) => priority[runtimeStatus(a, now)] - priority[runtimeStatus(b, now)] || a.name.localeCompare(b.name));
+        && key.name.toLowerCase().includes(term)).sort((a, b) => priority[runtimeStatus(a, now)] - priority[runtimeStatus(b, now)] || a.name.localeCompare(b.name, undefined, { numeric: true }));
     const statusCounts = { all: keys?.length ?? 0, cooling: 0, invalid: 0, ok: 0 };
     for (const key of keys ?? []) {
         const status = runtimeStatus(key, now);
