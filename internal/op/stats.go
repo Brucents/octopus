@@ -17,6 +17,8 @@ import (
 
 var statsDailyCache model.StatsDaily
 var statsDailyCacheLock sync.RWMutex
+var pendingDailySnapshots []model.StatsDaily // 跨日落库失败后暂存的旧日统计快照，下次落盘时重试。
+var pendingDailyLock sync.Mutex
 
 var statsTotalCache model.StatsTotal
 var statsTotalCacheLock sync.RWMutex
@@ -76,7 +78,50 @@ func StatsSaveDB(ctx context.Context) error {
 		restoreStatsDirty(channelIDs, modelIDs, keyIDs, apiKeyIDs)
 		return err
 	}
-	return nil
+	return flushPendingDailySnapshots(ctx)
+}
+
+func enqueuePendingDailySnapshot(snapshot model.StatsDaily) {
+	if snapshot.Date == "" {
+		return
+	}
+	pendingDailyLock.Lock()
+	defer pendingDailyLock.Unlock()
+	for i := range pendingDailySnapshots {
+		if pendingDailySnapshots[i].Date == snapshot.Date {
+			pendingDailySnapshots[i] = snapshot
+			return
+		}
+	}
+	pendingDailySnapshots = append(pendingDailySnapshots, snapshot)
+}
+
+func flushPendingDailySnapshots(ctx context.Context) error {
+	pendingDailyLock.Lock()
+	if len(pendingDailySnapshots) == 0 {
+		pendingDailyLock.Unlock()
+		return nil
+	}
+	batch := append([]model.StatsDaily(nil), pendingDailySnapshots...)
+	pendingDailySnapshots = nil
+	pendingDailyLock.Unlock()
+
+	var firstErr error
+	for _, snap := range batch {
+		if err := db.GetDB().WithContext(ctx).Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "date"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"input_token", "output_token", "input_cost", "output_cost",
+				"wait_time", "request_success", "request_failed",
+			}),
+		}).Create(&snap).Error; err != nil {
+			enqueuePendingDailySnapshot(snap)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 // drainDirtySet 取出并清空一个待写集合。
@@ -214,9 +259,10 @@ func statsSaveDBWithDailyOverride(ctx context.Context, dailyOverride model.Stats
 
 	if err := persistStatsSnapshots(ctx, totalSnap, dailyOverride, hourlyAll, channelIDs, modelIDs, keyIDs, apiKeyIDs); err != nil {
 		restoreStatsDirty(channelIDs, modelIDs, keyIDs, apiKeyIDs)
+		enqueuePendingDailySnapshot(dailyOverride)
 		return err
 	}
-	return nil
+	return flushPendingDailySnapshots(ctx)
 }
 
 func StatsDailyUpdate(ctx context.Context, metrics model.StatsMetrics) error {

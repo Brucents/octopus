@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	TaskPriceUpdate = "price_update"
-	TaskStatsSave   = "stats_save"
-	TaskCleanLLM    = "clean_llm"
+	TaskPriceUpdate        = "price_update"
+	TaskStatsSave          = "stats_save"
+	TaskCleanLLM           = "clean_llm"
+	TaskPruneHealthEvents  = "prune_health_events"
 )
 
 func Init() {
@@ -52,4 +53,7 @@ func Init() {
 			log.Warnf("failed to refresh channel models: %v", err)
 		}
 	})
+
+	// 注册健康事件定期清理任务，默认每 6 小时清理一次过期与超量记录。
+	Register(TaskPruneHealthEvents, 6*time.Hour, true, op.PruneHealthEventsTask)
 }

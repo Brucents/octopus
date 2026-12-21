@@ -314,12 +314,21 @@
         "log": {
             "title": "日誌設定",
             "clear": {
-                "label": "清空歷史日誌",
+                "label": "清空歷史請求日誌",
+                "hint": "僅移除記憶體中的已完成請求記錄，不影響進行中請求與熔斷狀態。",
                 "button": "清空",
                 "clearing": "清空中..."
             },
-            "clearSuccess": "日誌已清空",
-            "clearFailed": "清空失敗"
+            "clearSuccess": "請求日誌已清空",
+            "clearFailed": "清空失敗",
+            "clearHealth": {
+                "label": "清空熔斷與健康事件",
+                "hint": "清除歷史熔斷、冷卻與恢復記錄，不重設目前生效的熔斷或憑證狀態。",
+                "button": "清空事件",
+                "clearing": "清空中..."
+            },
+            "clearHealthSuccess": "健康事件歷史已清空",
+            "clearHealthFailed": "清空健康事件失敗"
         }
     },
     "group": {
@@ -339,8 +348,15 @@
             "cooling": "冷卻 {seconds}s",
             "affinity": "親和 {seconds}s",
             "circuitOpen": "熔斷 {seconds}s",
+            "probing": "探測中",
+            "awaitingProbe": "待探測",
             "invalid": "已失效",
-            "missingProtocol": "協議缺失"
+            "missingProtocol": "協議缺失",
+            "reasonNodeAttemptsExhausted": "節點單輪嘗試耗盡",
+            "reasonNoHealthyCredentials": "節點無可用健康憑證",
+            "reasonDistinctKeyFailures": "多把憑證連續異常",
+            "reasonProbeFailed": "恢復探測失敗",
+            "reasonGrantAccessError": "模型授權不可用"
         },
         "detail": {
             "actions": {
@@ -495,9 +511,21 @@
         }
     },
     "log": {
+        "views": {
+            "requests": "請求日誌",
+            "healthEvents": "熔斷與健康事件"
+        },
+        "filters": {
+            "all": "全部",
+            "retried": "含重試",
+            "failed": "失敗/取消",
+            "active": "進行中"
+        },
         "list": {
             "empty": "暫無日誌",
-            "disconnected": "日誌連線已中斷，正在重新連線"
+            "noMatches": "沒有符合條件的請求日誌",
+            "disconnected": "日誌連線已中斷，正在重新連線",
+            "searchPlaceholder": "搜尋模型、渠道、Key、請求 ID 或錯誤"
         },
         "status": {
             "committed": "回應中"
@@ -518,14 +546,82 @@
             "noResponseContent": "(無回應內容)",
             "tokens": "詞元",
             "retryIndex": "重試 {index}",
-            "retryDetails": "重試詳情",
+            "attemptIndex": "第 {index} 次嘗試",
+            "retryDetails": "調度軌跡",
+            "attemptsLoadFailed": "無法載入調度軌跡（記錄可能已過期）",
+            "omittedAttempts": "已省略較早的 {count} 次常規嘗試，保留了首尾及熔斷關聯記錄",
+            "probeBadge": "探測",
+            "retriedBadge": "重試 {count} 次",
+            "retriedSummary": "經歷 {count} 次失敗後成功（最近失敗於第 {round} 次）",
+            "payloadPartial": "部分回應",
+            "payloadTruncated": "已截斷",
+            "payloadEvicted": "已回收",
+            "payloadEvictedHint": "正文因超出記憶體預算已被回收，請求摘要與調度軌跡仍完整保留。",
             "stopRound": "取消目前輪次",
             "stopFailed": "取消目前輪次失敗",
             "cancelRequest": "取消目前請求",
             "cancelFailed": "取消目前請求失敗",
             "waitingChannelSelection": "正在等待選擇供應源",
+            "waitAllNodesCircuitOpen": "全部節點處於熔斷冷卻中，等待恢復探測",
+            "waitRetryBackoff": "等待重試間隔退避",
+            "waitGroupMissing": "分組不存在，等待分組恢復",
+            "waitNoAvailableMember": "目前沒有可用供應源或憑證，等待恢復",
             "waitingResponse": "正在等待上游回應",
-            "responseStreaming": "上游已回應，串流傳輸正在進行"
+            "responseStreaming": "上游已回應，串流傳輸正在進行",
+            "cancelAdmin": "管理員取消",
+            "cancelAdminInterrupt": "管理員中止本輪",
+            "cancelUpstreamTimeout": "上游回應逾時",
+            "cancelClientDisconnect": "用戶端中斷連線",
+            "attemptSuccess": "成功",
+            "attemptFailed": "失敗",
+            "attemptInterrupted": "已中止",
+            "attemptCanceled": "已取消",
+            "actionCircuitOpen": "觸發節點熔斷",
+            "actionProbeFailed": "探測失敗重熔斷",
+            "actionFailover": "切換下一節點",
+            "actionRetrySameNode": "同節點重試",
+            "actionIgnored": "已忽略（舊版本）"
+        },
+        "health": {
+            "scopes": {
+                "all": "全部",
+                "node": "節點熔斷",
+                "grant": "授權冷卻",
+                "key": "憑證異常"
+            },
+            "searchPlaceholder": "搜尋分組、渠道、模型、Key、請求 ID 或原因",
+            "refresh": "重新整理",
+            "loadFailed": "載入健康事件失敗",
+            "empty": "暫無熔斷或健康變更記錄",
+            "attemptsMeta": "嘗試 {used}/{limit}",
+            "failedKeysMeta": "異常憑證 {failed} · 可用 {available}",
+            "types": {
+                "circuitOpen": "節點熔斷",
+                "probeStarted": "開始探測",
+                "probeFailed": "探測失敗",
+                "probeRecovered": "探測恢復",
+                "grantCooldown": "授權冷卻",
+                "grantRecovered": "授權恢復",
+                "keyInvalid": "憑證失效",
+                "keyCooling": "憑證冷卻",
+                "keyRecovered": "憑證恢復",
+                "keyReset": "憑證重設"
+            },
+            "reasons": {
+                "nodeAttemptsExhausted": "單節點嘗試耗盡",
+                "noHealthyCredentials": "節點無可用憑證",
+                "distinctKeyFailures": "多把憑證連續異常",
+                "probeFailed": "恢復探測失敗",
+                "probeSucceeded": "恢復探測成功",
+                "cooldownElapsedProbe": "熔斷到期發起探測",
+                "grantAccessError": "模型不存在或無權限",
+                "keyInvalid": "鑑權失效（401/403）",
+                "keyCooling": "限流或額度不足（429/402）",
+                "requestSucceeded": "請求成功恢復",
+                "cooldownExpired": "冷卻到期恢復",
+                "manualReset": "人工恢復",
+                "credentialReplaced": "憑證已更新或清理"
+            }
         }
     },
     "channel": {

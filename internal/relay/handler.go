@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/bestruirui/octopus/internal/model"
 	"github.com/bestruirui/octopus/internal/op"
+	"github.com/charmbracelet/log"
 	"github.com/gin-contrib/sse"
 	"github.com/gin-gonic/gin"
 	"github.com/looplj/axonhub/llm"
@@ -22,6 +24,18 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
 	"github.com/tidwall/sjson"
 )
+
+// hopByHopHeaders 是代理转发时不得原样复制给下游的逐跳响应头。
+var hopByHopHeaders = map[string]bool{
+	"Connection":          true,
+	"Keep-Alive":          true,
+	"Proxy-Authenticate":  true,
+	"Proxy-Authorization": true,
+	"Te":                  true,
+	"Trailers":            true,
+	"Transfer-Encoding":   true,
+	"Upgrade":             true,
+}
 
 // Forward 按客户端协议承载一个请求的完整转发过程: 解析请求, 定位分组, 循环选目标请求上游, 直至提交响应或请求结束。
 func Forward(format llm.APIFormat) gin.HandlerFunc {
@@ -43,6 +57,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 		// 完整读取客户端请求, 正文先登记到请求状态, 后续每轮直接改写为当前目标请求。
 		raw, err := httpclient.ReadHTTPRequest(c.Request)
 		if err != nil {
+			log.Warn("relay request rejected: read body failed", "protocol", format.String(), "error", sanitizeErrorSummary(err.Error()))
 			rejectRequest(c, inbound, err)
 			return
 		}
@@ -53,6 +68,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			Streaming bool   `json:"stream"` // 客户端是否请求流式响应。
 		}
 		if err := json.Unmarshal(raw.Body, &metadata); err != nil {
+			log.Warn("relay request rejected: invalid json", "protocol", format.String(), "error", sanitizeErrorSummary(err.Error()))
 			rejectRequest(c, inbound, err)
 			return
 		}
@@ -60,15 +76,16 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 		// API Key 限定了模型范围时只放行范围内的模型, 为空表示不限制。
 		if allowed, ok := c.Get("supported_models"); ok {
 			if names, _ := allowed.([]string); len(names) > 0 && !slices.Contains(names, metadata.Model) {
+				log.Warn("relay request rejected: model not allowed", "model", metadata.Model, "api_key_id", c.GetInt("api_key_id"))
 				rejectRequest(c, inbound, errors.New("model not supported by this api key"))
 				return
 			}
 		}
 
 		// 客户端请求的模型名称即分组名称; 分组不存在说明模型名错误, 等待也不会出现该分组。
-		// 分组主键随请求状态一并登记, 界面由此可直接按主键取分组而不必按名称回查。
 		group, err := op.GroupGetByName(metadata.Model)
 		if err != nil {
+			log.Warn("relay request rejected: group not found", "model", metadata.Model, "api_key_id", c.GetInt("api_key_id"))
 			rejectRequest(c, inbound, errors.New("model not found"))
 			return
 		}
@@ -79,24 +96,73 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 		if parsed, parseErr := inbound.TransformRequest(c.Request.Context(), raw); parseErr == nil {
 			reasoningEffort = parsed.ReasoningEffort
 		}
-		request := newRequestState(c.Request.Context(), metadata.Model, reasoningEffort, group.ID, requestProtocol, string(raw.Body), c.GetInt("api_key_id"))
+		request := newRequestState(c.Request.Context(), metadata.Model, reasoningEffort, group.ID, group.Name, requestProtocol, metadata.Streaming, string(raw.Body), c.GetInt("api_key_id"))
 		ctx := request.requestCtx
+
+		// 跟踪当前活跃资源，确保发生 panic 或异常退出时释放探测槽、关闭流连接并定稿请求，避免僵尸记录。
+		var (
+			activeGroup     model.Group
+			activeItemID    int
+			activeRouteSeq  uint64
+			activeResult    *upstreamResponse
+			activeSecret    string
+		)
+		releaseActive := func() {
+			if activeResult != nil {
+				if activeResult.events != nil {
+					activeResult.events.Close()
+				}
+				if activeResult.closeIdle != nil {
+					activeResult.closeIdle()
+				}
+				activeResult = nil
+			}
+			if activeItemID != 0 {
+				releaseRouteProbeForAttempt(activeGroup, activeItemID, activeRouteSeq)
+				activeItemID = 0
+				activeRouteSeq = 0
+			}
+		}
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				releaseActive()
+				if !request.isFinalized() {
+					panicErr := fmt.Errorf("panic during relay: %v", recovered)
+					request.markFailed(panicErr, []string{activeSecret}, "", false, nil, "", "panic", "panic", "panic")
+				}
+				panic(recovered)
+			}
+			releaseActive()
+		}()
+
 		triedItems := make(map[int]bool)
 		brokenItems := make(map[int]bool)     // 本轮授权缺失或不可用的成员，不能作为重试候选。
 		triedNodes := make(map[int]bool)
 		nodeAttempts := make(map[int]int)     // 当前轮次在各渠道模型节点内的失败次数。
 		nextRetryAt := make(map[int]time.Time) // 同一成员下次允许重试的最早时间。
+		dispatchCycle := 1
+
+		handlePreCommitCancel := func() {
+			releaseActive()
+			cancelReason := resolveCancelReason(ctx)
+			request.markCanceled(cancelReason, ctx.Err(), "", false, nil, "")
+			// 若是管理员取消且客户端连接仍存在、尚未写出响应头，返回符合客户端协议的错误而非 Gin 默认 200 空体。
+			if cancelReason == "admin_cancel" && c.Request.Context().Err() == nil && !c.Writer.Written() {
+				rejectRequestWithStatus(c, inbound, http.StatusServiceUnavailable, "request_canceled", errAdminCanceled.Error())
+			}
+		}
 
 		for {
 			if ctx.Err() != nil {
-				request.markCanceled(ctx.Err(), "", nil)
+				handlePreCommitCancel()
 				return
 			}
 
 			// 分组配置和成员随时可改, 故每轮重新读取; 分组被删除时等待它重新出现。
 			group, err = op.GroupGetByName(metadata.Model)
 			if err != nil {
-				if !request.wait(ctx, model.DefaultGroupRelayConfig().MemberRetryIntervalSeconds) {
+				if !request.wait(ctx, model.DefaultGroupRelayConfig().MemberRetryIntervalSeconds, "group_missing") {
+					handlePreCommitCancel()
 					return
 				}
 				continue
@@ -104,9 +170,10 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 
 			// 先选节点再校验授权与渠道、检查重试间隔; 需要等待时先退避再回到顶部重读最新配置，
 			// 避免等待期间人工切换节点、停用渠道或替换凭据被旧选路结果覆盖。
-			selection := selectGroupTarget(group, triedItems, brokenItems, triedNodes, nextRetryAt)
+			selection := selectGroupTarget(group, triedItems, brokenItems, triedNodes, nextRetryAt, request.requestID(), request.currentRound()+1)
 			if selection.waitFor > 0 {
-				if !request.waitDuration(ctx, selection.waitFor) {
+				if !request.waitDuration(ctx, selection.waitFor, selection.waitReason) {
+					handlePreCommitCancel()
 					return
 				}
 				continue
@@ -118,8 +185,10 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 					clear(triedNodes)
 					clear(nodeAttempts)
 					clear(nextRetryAt)
+					dispatchCycle++
 				}
-				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
+				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds, selection.waitReason) {
+					handlePreCommitCancel()
 					return
 				}
 				continue
@@ -129,11 +198,16 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			channelModel := grant.ChannelModel
 			channelKey := grant.ChannelKey
 			channel := selection.channel
+			activeGroup = group
+			activeItemID = item.ID
+			activeRouteSeq = selection.routeSeq
+			activeSecret = channelKey.Key
 
 			// 将分组成员配置的真实模型写入本轮上游请求。
 			raw.Body, err = sjson.SetBytes(raw.Body, "model", channelModel.Name)
 			if err != nil {
-				request.markFailed(err, "", nil)
+				releaseActive()
+				request.markFailed(err, []string{channelKey.Key}, "", false, nil, "", "prepare_request", "prepare_error", "not_delivered")
 				rejectRequest(c, inbound, err)
 				return
 			}
@@ -141,78 +215,128 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			if metadata.Streaming && format == llm.APIFormatOpenAIChatCompletion {
 				raw.Body, err = sjson.SetBytes(raw.Body, "stream_options.include_usage", true)
 				if err != nil {
-					request.markFailed(err, "", nil)
+					releaseActive()
+					request.markFailed(err, []string{channelKey.Key}, "", false, nil, "", "prepare_request", "prepare_error", "not_delivered")
 					rejectRequest(c, inbound, err)
 					return
 				}
 			}
 
 			// 在渠道授权支持的协议内选出本轮上游协议, 按该协议的路径与授权绑定的凭据构造出站转换器。
-			// 先于登记本轮目标: 选中的协议是本轮目标的一部分, 需与渠道和模型一并推给界面。
 			outbound, targetProtocol, passthrough, err := buildOutbound(channel, grant, *channelKey, requestProtocol)
 
-			// 为本轮上游调用建立独立取消入口并登记当前目标; 取消原因用于区分人工中止与响应超时。
+			// 为本轮上游调用建立独立取消入口并登记当前尝试快照。
 			roundCtx, cancelRoundCause := context.WithCancelCause(ctx)
-			// 人工中止和本轮完成都使用普通 canceled 原因, 超时回调则写入具体的超时错误。
 			cancelRound := func() {
 				cancelRoundCause(context.Canceled)
 			}
-			request.startRound(cancelRound, channel.Name+" · "+channelKey.Name, channelModel.Name, targetProtocol)
+			attemptNo := request.startRound(cancelRoundCause, attemptStartInput{
+				DispatchCycle:      dispatchCycle,
+				GroupID:            group.ID,
+				GroupName:          group.Name,
+				GroupConfigVersion: group.ConfigVersion,
+				GroupItemID:        item.ID,
+				ChannelID:          channel.ID,
+				ChannelName:        channel.Name,
+				ChannelModelID:     channelModel.ID,
+				TargetModel:        channelModel.Name,
+				ChannelKeyID:       channelKey.ID,
+				KeyName:            channelKey.Name,
+				ChannelGrantID:     grant.ID,
+				OutboundProtocol:   targetProtocol,
+				Passthrough:        passthrough,
+				IsProbe:            selection.isProbe,
+				AttemptBudget:      group.RelayConfig.MemberMaxAttempts,
+			})
 
-			roundStartedAt := time.Now() // 本轮上游调用的开始时间, 用于统计首个有效响应耗时。
+			roundStartedAt := time.Now()
+			failurePhase := "upstream_request"
+			if err != nil {
+				failurePhase = "build_outbound"
+			}
 
 			// 请求上游并等待首个有效响应: 非流式等待完整响应, 流式暂存启动事件直到输出开始或成功结束。
-			// 同协议渠道原样直通, 跨协议渠道经转换后请求; 此时尚未写给客户端, 失败仍可换目标重试。
 			var result *upstreamResponse
 			if err == nil {
-				timeoutSeconds := group.RelayConfig.MemberNonStreamResponseTimeoutSeconds // 非流式等待完整响应, 流式分支限制首个可提交响应的等待时间。
-				timeoutErr := errNonStreamResponseTimeout                                 // 具体错误用于区分超时与人工中止。
+				timeoutSeconds := group.RelayConfig.MemberNonStreamResponseTimeoutSeconds
+				timeoutErr := errNonStreamResponseTimeout
 				if metadata.Streaming {
 					timeoutSeconds = group.RelayConfig.MemberStreamFirstEventTimeoutSeconds
 					timeoutErr = errStreamFirstEventTimeout
 				}
-				// 计时器取消本轮上下文, 让等待 HTTP 响应或暂存启动事件的调用及时返回。
 				timeoutTimer := time.AfterFunc(time.Duration(timeoutSeconds)*time.Second, func() {
 					cancelRoundCause(timeoutErr)
 				})
-				// 客户端与渠道协议一致时直接透传, 其余组合通过 pipeline 转换。
 				if passthrough {
 					result, err = sendPassthrough(roundCtx, format, raw, channel, outbound, metadata.Streaming, channelModel.Name)
 				} else {
 					result, err = sendConverted(roundCtx, format, raw, channel, outbound, metadata.Streaming)
 				}
-				// 上游调用返回即结束首响应等待; Stop 失败说明已到期, 主动取消可避免等待异步回调完成。
 				if !timeoutTimer.Stop() {
 					cancelRoundCause(timeoutErr)
 				}
 				if context.Cause(roundCtx) == timeoutErr {
 					err = timeoutErr
-					// 超时与响应返回同时发生时舍弃尚未提交的流结果, 避免把超时误记为成功。
-					if result != nil && result.events != nil {
-						result.events.Close()
+					if result != nil {
+						if result.events != nil {
+							result.events.Close()
+						}
 						if result.closeIdle != nil {
 							result.closeIdle()
 						}
+						result = nil
 					}
 				}
 			}
 
+			eventMeta := healthEventMeta{
+				RequestID:      request.requestID(),
+				AttemptNo:      attemptNo,
+				GroupID:        group.ID,
+				GroupName:      group.Name,
+				ChannelID:      channel.ID,
+				ChannelName:    channel.Name,
+				ChannelModelID: channelModel.ID,
+				TargetModel:    channelModel.Name,
+				ChannelKeyID:   channelKey.ID,
+				KeyName:        channelKey.Name,
+				GroupItemID:    item.ID,
+				Secret:         channelKey.Key,
+			}
+
 			if err != nil {
-				// 记录本轮上游调用已经结束及其失败原因。
-				request.finishRound(err.Error())
-				// 父上下文结束说明客户端已经取消, 归还探测占用并以取消终态结束请求。
+				// 父上下文结束说明客户端断开或管理员取消整条请求，归还探测占用并以取消终态结束。
 				if ctx.Err() != nil {
-					releaseRouteProbe(group, item.ID)
-					request.markCanceled(ctx.Err(), "", nil)
+					cancelReason := resolveCancelReason(ctx)
+					request.finishRound(attemptFinishInput{
+						Status:          "canceled",
+						FailurePhase:    "canceled",
+						ErrorSummary:    sanitizeErrorSummary(ctx.Err().Error(), channelKey.Key),
+						UpstreamOutcome: "canceled",
+						DeliveryOutcome: cancelReason,
+						CancelReason:    cancelReason,
+					})
+					handlePreCommitCancel()
 					return
 				}
-				// 仅人工中止本轮时不计失败也不等待; 响应超时属于真实失败并消耗尝试次数。
-				if context.Cause(roundCtx) == context.Canceled {
-					releaseRouteProbe(group, item.ID)
+				// 仅人工中止本轮时不计渠道失败也不等待，记录为 interrupted 后立即重新选路。
+				if errors.Is(context.Cause(roundCtx), errAdminInterrupted) || context.Cause(roundCtx) == context.Canceled {
+					request.finishRound(attemptFinishInput{
+						Status:          "interrupted",
+						FailurePhase:    "interrupted",
+						ErrorSummary:    errAdminInterrupted.Error(),
+						RouteAction:     "interrupted",
+						DecisionReason:  "admin_interrupt",
+						UpstreamOutcome: "interrupted",
+						DeliveryOutcome: "not_delivered",
+						CancelReason:    "admin_interrupt",
+					})
+					releaseActive()
 					continue
 				}
 				cancelRound()
-				// 本轮真实失败只计入当前渠道和成员, 客户端取消与人工中止不计为渠道故障。
+
+				// 本轮真实失败计入当前渠道和成员统计。
 				metrics := model.StatsMetrics{WaitTime: time.Since(roundStartedAt).Milliseconds(), RequestFailed: 1}
 				_ = op.ChannelStatsUpdate(channel.ID, metrics)
 				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
@@ -221,35 +345,78 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				triedItems[item.ID] = true
 				nextRetryAt[item.ID] = time.Now().Add(time.Duration(group.RelayConfig.MemberRetryIntervalSeconds) * time.Second)
 				nodeAttempts[item.ChannelModelID]++
-				if recordRouteFailureForAttempt(group, item.ID, selection.attempt, nodeAttempts[item.ChannelModelID], err) {
+				decision := recordRouteFailureWithDecision(group, item.ID, selection.attempt, selection.routeSeq, nodeAttempts[item.ChannelModelID], err, eventMeta)
+				activeItemID = 0
+				activeRouteSeq = 0
+				if decision.Exhausted {
 					triedNodes[item.ChannelModelID] = true
 				}
-				// 换另一把 Key 或切下一节点都立即执行，同 Key 重试或所有候选耗尽时在下次选路前退避。
+
+				errSummary := sanitizeErrorSummary(err.Error(), channelKey.Key)
+				errDetail := sanitizeErrorDetail(err.Error(), channelKey.Key)
+				request.finishRound(attemptFinishInput{
+					Status:          "failed",
+					FailurePhase:    failurePhase,
+					FailureClass:    decision.FailureClass.String(),
+					HTTPStatus:      decision.HTTPStatus,
+					ErrorSummary:    errSummary,
+					ErrorDetail:     errDetail,
+					AttemptsUsed:    decision.AttemptsUsed,
+					RouteAction:     decision.RouteAction,
+					DecisionReason:  decision.DecisionReason,
+					HealthEventIDs:  decision.HealthEventIDs,
+					UpstreamOutcome: "failed",
+					DeliveryOutcome: "not_delivered",
+				})
+				log.Warn("relay upstream attempt failed",
+					"request_id", request.requestID(),
+					"attempt", attemptNo,
+					"group", group.Name,
+					"channel", channel.Name,
+					"model", channelModel.Name,
+					"key", channelKey.Name,
+					"http_status", decision.HTTPStatus,
+					"failure_class", decision.FailureClass.String(),
+					"route_action", decision.RouteAction,
+					"reason", decision.DecisionReason,
+					"error", errSummary,
+				)
 				continue
 			}
-			// 记录本轮已经取得可提交的上游响应。
-			request.finishRound("")
-			// 请求级取消可能与上游成功同时到达, 此时不应提交响应或继续重试。
+
+			activeResult = result
+			// 请求级取消可能与上游成功同时到达，关闭资源并释放探测后退出。
 			if ctx.Err() != nil {
-				releaseRouteProbe(group, item.ID)
-				request.markCanceled(ctx.Err(), "", result.usage)
+				cancelReason := resolveCancelReason(ctx)
+				request.finishRound(attemptFinishInput{
+					Status:          "canceled",
+					FailurePhase:    "canceled",
+					ErrorSummary:    sanitizeErrorSummary(ctx.Err().Error(), channelKey.Key),
+					UpstreamOutcome: "canceled",
+					DeliveryOutcome: cancelReason,
+					CancelReason:    cancelReason,
+				})
+				handlePreCommitCancel()
 				return
 			}
-			roundWaitTime := time.Since(roundStartedAt).Milliseconds() // 流式响应统计到启动事件可以提交为止。
-			// 上游成功后解除该成员的冷却与探测占用, 并按路由配置开始亲和。
-			recordRouteSuccessForAttempt(group, item.ID, selection.attempt)
-			// 同协议透传时原样返回上游响应头; 跨协议响应没有需要透传的响应头。
-			for key, values := range result.header {
-				c.Writer.Header()[key] = values
-			}
+
+			roundWaitTime := time.Since(roundStartedAt).Milliseconds()
+			// 上游取得可提交响应后解除该成员的冷却与探测占用，并关联恢复事件。
+			recoveryEvents := recordRouteSuccessWithContext(group, item.ID, selection.attempt, selection.routeSeq, eventMeta)
+			activeItemID = 0
+			activeRouteSeq = 0
+			request.appendAttemptHealthEvents(recoveryEvents)
+
+			// 复制透传响应头时过滤逐跳头；流式重新编码 SSE 时剔除 Content-Length 与 Content-Encoding 防止截断。
+			copyResponseHeaders(c.Writer.Header(), result.header, metadata.Streaming)
 
 			// 非流式响应已经完整取得, 提交后一次写给客户端。
 			if !metadata.Streaming {
 				cancelRound()
+				activeResult = nil
 				if c.Writer.Header().Get("Content-Type") == "" {
 					c.Header("Content-Type", "application/json")
 				}
-				// 非流式响应已有完整用量, 本轮渠道和成员统计可在提交前一次完成。
 				metrics := usageMetrics(channelModel.Name, result.usage)
 				metrics.WaitTime = roundWaitTime
 				metrics.RequestSuccess = 1
@@ -257,40 +424,42 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
 				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
 				request.markCommitted(false)
-				n, err := c.Writer.Write(result.body)
-				if err == nil && n != len(result.body) {
-					err = io.ErrShortWrite
+				n, writeErr := c.Writer.Write(result.body)
+				if writeErr == nil && n != len(result.body) {
+					writeErr = io.ErrShortWrite
 				}
-				if err != nil {
+				usageStatus := classifyUsageStatus(result.usage, nil)
+				if writeErr != nil {
 					if ctx.Err() != nil {
-						request.markCanceled(ctx.Err(), string(result.body), result.usage)
+						request.markCanceled(resolveCancelReason(ctx), ctx.Err(), string(result.body), false, result.usage, usageStatus)
 					} else {
-						request.markFailed(err, string(result.body), result.usage)
+						request.markFailed(writeErr, []string{channelKey.Key}, string(result.body), false, result.usage, usageStatus, "downstream_write", "completed", "downstream_write_error")
 					}
 					return
 				}
-				request.markSucceeded(string(result.body), result.usage)
+				request.markSucceeded(string(result.body), result.usage, usageStatus)
 				return
 			}
 
-			// 首帧提交后仍需逐个事件判断协议终态: 上游发出结束事件后未必立即关闭响应体, 继续读取会一直阻塞到
-			// 客户端断开, 从而把已完整交付的响应误判为 context canceled。
+			// 流式响应逐帧转发并校验协议终态。
 			if c.Writer.Header().Get("Content-Type") == "" {
 				c.Header("Content-Type", "text/event-stream")
 			}
 			var encoded bytes.Buffer
 			var chunks []*httpclient.StreamEvent
 			event := result.first
-			last := result.last // 已转发的最后一个事件是否已按客户端协议结束整个响应流。
+			last := result.last
 			committed := false
+			var (
+				upstreamStreamErr   error
+				downstreamWriteErr  error
+			)
 			for {
 				if event != nil {
 					chunks = append(chunks, event)
-					// 每个事件计一个输出字符供日志页展示, 按节流间隔发布。
-					request.addOutput()
 					encoded.Reset()
 					if encodeErr := sse.Encode(&encoded, sse.Event{Id: event.LastEventID, Event: event.Type, Data: event.Data}); encodeErr != nil {
-						err = encodeErr
+						downstreamWriteErr = encodeErr
 						break
 					}
 					if !committed {
@@ -302,64 +471,123 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 						writeErr = io.ErrShortWrite
 					}
 					if writeErr != nil {
-						err = writeErr
+						downstreamWriteErr = writeErr
 						break
 					}
 					c.Writer.Flush()
+					// 仅在写入下游成功后累加流式输出事件计数。
+					request.addOutput()
 				}
 				if last {
 					break
 				}
 				if !result.events.Next() {
-					err = result.events.Err()
+					if readErr := result.events.Err(); readErr != nil {
+						upstreamStreamErr = readErr
+					} else if ctx.Err() == nil && upstreamStreamErr == nil {
+						// 上游在未发送协议终态（[DONE] / response.completed / message_stop）前提前关闭流。
+						upstreamStreamErr = llm.ErrStreamIncomplete
+					}
 					break
 				}
 				event = result.events.Current()
-				// 已提交的响应不能再换目标重试, 结束事件自身携带的失败原样转发给客户端, 并在转发后作为本请求终态。
-				last, err = inspectStreamEvent(format, event)
+				var inspectErr error
+				last, inspectErr = inspectStreamEvent(format, event)
+				if inspectErr != nil && upstreamStreamErr == nil {
+					upstreamStreamErr = inspectErr
+				}
 			}
 			request.finishStream()
+			if result.streamErr != nil {
+				if rawPostErr := result.streamErr(); rawPostErr != nil {
+					upstreamStreamErr = rawPostErr
+				}
+			}
 			result.events.Close()
-			// 事件流已读完, 渠道专用代理的独占连接池到此归还。
 			if result.closeIdle != nil {
 				result.closeIdle()
 			}
+			activeResult = nil
 			cancelRound()
-			// 使用客户端协议转换器聚合已转发事件, 统一取得最终响应正文和用量。
+
+			// 使用客户端协议转换器聚合已转发事件，统一取得最终响应正文和用量。
 			responseBody, meta, aggregateErr := inbound.AggregateStreamChunks(context.WithoutCancel(ctx), chunks)
-			if aggregateErr == nil {
+			if aggregateErr == nil && meta.Usage != nil {
 				result.usage = meta.Usage
 			}
-			// 流式响应结束并聚合出用量后, 按最终结果完成本轮渠道和成员统计。
+			usageStatus := classifyUsageStatus(result.usage, aggregateErr)
+
+			// 区分上游失败、下游写入失败与客户端/管理员取消，避免将人工取消或客户端断开误计为上游渠道故障。
 			metrics := usageMetrics(channelModel.Name, result.usage)
 			metrics.WaitTime = roundWaitTime
-			if err == nil {
-				metrics.RequestSuccess = 1
-			} else {
+			switch {
+			case ctx.Err() != nil:
+				// 客户端断开或管理员取消：保留已有用量统计但不计为渠道失败。
+				_ = op.ChannelStatsUpdate(channel.ID, metrics)
+				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
+				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
+				request.markCanceled(resolveCancelReason(ctx), ctx.Err(), string(responseBody), true, result.usage, usageStatus)
+				return
+			case downstreamWriteErr != nil:
+				_ = op.ChannelStatsUpdate(channel.ID, metrics)
+				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
+				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
+				request.markFailed(downstreamWriteErr, []string{channelKey.Key}, string(responseBody), true, result.usage, usageStatus, "downstream_write", "interrupted_by_downstream", "downstream_write_error")
+				return
+			case upstreamStreamErr != nil:
 				metrics.RequestFailed = 1
-			}
-			_ = op.ChannelStatsUpdate(channel.ID, metrics)
-			_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
-			_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
-			if err != nil {
-				if ctx.Err() != nil {
-					request.markCanceled(ctx.Err(), string(responseBody), result.usage)
-				} else {
-					request.markFailed(err, string(responseBody), result.usage)
-				}
+				_ = op.ChannelStatsUpdate(channel.ID, metrics)
+				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
+				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
+				request.markFailed(upstreamStreamErr, []string{channelKey.Key}, string(responseBody), true, result.usage, usageStatus, "stream_midway", "stream_error", "partial_delivered")
+				return
+			default:
+				metrics.RequestSuccess = 1
+				_ = op.ChannelStatsUpdate(channel.ID, metrics)
+				_ = op.ChannelModelStatsUpdate(channelModel.ID, metrics)
+				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
+				request.markSucceeded(string(responseBody), result.usage, usageStatus)
 				return
 			}
-			request.markSucceeded(string(responseBody), result.usage)
-			return
 		}
 	}
 }
 
+func copyResponseHeaders(dst, src http.Header, streaming bool) {
+	for key, values := range src {
+		canonical := http.CanonicalHeaderKey(key)
+		if hopByHopHeaders[canonical] {
+			continue
+		}
+		if streaming && (canonical == "Content-Length" || canonical == "Content-Encoding") {
+			continue
+		}
+		dst[key] = slices.Clone(values)
+	}
+}
+
+func classifyUsageStatus(usage *llm.Usage, aggregateErr error) string {
+	if aggregateErr != nil {
+		return "aggregate_failed"
+	}
+	if usage == nil {
+		return "missing"
+	}
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+		return "missing"
+	}
+	return "verified"
+}
+
 // rejectRequest 以客户端协议的错误格式返回请求级失败, 用于尚未登记状态因而无需定稿的请求。
 func rejectRequest(c *gin.Context, inbound transformer.Inbound, err error) {
+	rejectRequestWithStatus(c, inbound, http.StatusBadRequest, "invalid_request_error", err.Error())
+}
+
+func rejectRequestWithStatus(c *gin.Context, inbound transformer.Inbound, statusCode int, errType, message string) {
 	response := inbound.TransformError(c.Request.Context(), &llm.ResponseError{
-		StatusCode: http.StatusBadRequest,
-		Detail:     llm.ErrorDetail{Message: err.Error(), Type: "invalid_request_error"},
+		StatusCode: statusCode,
+		Detail:     llm.ErrorDetail{Message: message, Type: errType},
 	})
 	c.Data(response.StatusCode, "application/json", response.Body)
 	c.Abort()

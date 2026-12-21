@@ -62,13 +62,15 @@ export function insertMembers(members: SelectedMember[], additions: SelectedMemb
 
 export function getMemberRuntimeState(member: SelectedMember, group: Pick<Group, 'runtime'>, now: number) {
     const health = group.runtime.key_health?.[member.channel_key_id];
-    const cooldownUntil = Math.max(health?.status === 'cooling' ? health.cooldown_until : 0,
-        member.item_id === undefined ? 0 : (group.runtime.cooldowns?.[member.item_id] ?? 0));
+    const grantCooldownUntil = member.item_id === undefined ? 0 : (group.runtime.cooldowns?.[member.item_id] ?? 0);
+    const grantDetail = member.item_id === undefined ? undefined : group.runtime.cooldown_details?.[member.item_id];
+    const cooldownUntil = Math.max(health?.status === 'cooling' ? health.cooldown_until : 0, grantCooldownUntil);
     const status: 'disabled' | 'invalid' | 'cooling' | 'ok' = !member.enabled ? 'disabled' : health?.status === 'invalid' ? 'invalid'
         : cooldownUntil > now ? 'cooling' : 'ok';
     const canReset = member.enabled && (health?.status === 'invalid'
         || (health?.status === 'cooling' && health.cooldown_until > now));
-    return { status, cooldownUntil, reason: health?.reason, canReset };
+    const reason = health?.reason || grantDetail?.error_summary || grantDetail?.decision_reason;
+    return { status, cooldownUntil, reason, canReset };
 }
 
 // getNodeKeyPointer 计算节点内最近实际调度的凭据与下一次调度会选中的凭据。

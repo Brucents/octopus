@@ -37,6 +37,7 @@ export type KeyHealthState = {
     cooldown_until: number;
     reason?: string;
     updated_at: number;
+    revision?: number;
 };
 
 export type ChannelHealthSummary = {
@@ -57,6 +58,7 @@ export type ChannelKeyRuntime = {
     cooldown_until: number;
     reason?: string;
     updated_at: number;
+    revision?: number;
 };
 
 // ChannelModel 是渠道提供的一个上游模型及其支持的协议集合。
@@ -219,15 +221,25 @@ export function useChannelHealth(id: number | undefined, enabled = true) {
     });
 }
 
-// 仅更新已有的运行态条目；SSE 与人工恢复共用，较旧事件不覆盖新状态。
+// 仅更新已有的运行态条目；SSE 与人工恢复共用，按单调版本号优先防止较旧事件覆盖新状态。
 export function applyKeyHealthUpdate(keys: ChannelKeyRuntime[] | undefined, state: KeyHealthState) {
-    return keys?.map((key) => key.id === state.channel_key_id && state.updated_at >= key.updated_at ? {
-        ...key,
-        status: state.status,
-        cooldown_until: state.cooldown_until,
-        reason: state.reason,
-        updated_at: state.updated_at,
-    } : key);
+    return keys?.map((key) => {
+        if (key.id !== state.channel_key_id) return key;
+        const incomingRev = state.revision ?? 0;
+        const currentRev = key.revision ?? 0;
+        const newer = incomingRev > 0 && currentRev > 0
+            ? incomingRev >= currentRev
+            : state.updated_at >= key.updated_at;
+        if (!newer) return key;
+        return {
+            ...key,
+            status: state.status,
+            cooldown_until: state.cooldown_until,
+            reason: state.reason,
+            updated_at: state.updated_at,
+            revision: incomingRev || key.revision,
+        };
+    });
 }
 
 export function useResetKeyHealth() {

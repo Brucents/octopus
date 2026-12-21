@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bestruirui/octopus/internal/db/migrate"
@@ -15,10 +16,13 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var db *gorm.DB
+var dbStore atomic.Pointer[gorm.DB]
 
 func InitDB(dbType, dsn string, debug bool) error {
-	var err error
+	var (
+		conn *gorm.DB
+		err  error
+	)
 	gormConfig := gorm.Config{Logger: logger.Discard}
 	if debug {
 		gormConfig.Logger = logger.Default.LogMode(logger.Info)
@@ -26,11 +30,11 @@ func InitDB(dbType, dsn string, debug bool) error {
 
 	switch dbType {
 	case "sqlite":
-		db, err = initSQLite(dsn, &gormConfig)
+		conn, err = initSQLite(dsn, &gormConfig)
 	case "mysql":
-		db, err = initMySQL(dsn, &gormConfig)
+		conn, err = initMySQL(dsn, &gormConfig)
 	case "postgres", "postgresql":
-		db, err = initPostgres(dsn, &gormConfig)
+		conn, err = initPostgres(dsn, &gormConfig)
 	default:
 		return fmt.Errorf("unsupported database type: %s", dbType)
 	}
@@ -39,7 +43,7 @@ func InitDB(dbType, dsn string, debug bool) error {
 		return err
 	}
 
-	sqlDB, err := db.DB()
+	sqlDB, err := conn.DB()
 	if err != nil {
 		return err
 	}
@@ -49,10 +53,10 @@ func InitDB(dbType, dsn string, debug bool) error {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
 
-	if err := migrate.BeforeAutoMigrate(db); err != nil {
+	if err := migrate.BeforeAutoMigrate(conn); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(
+	if err := conn.AutoMigrate(
 		&model.User{},
 		&model.Channel{},
 		&model.ChannelKey{},
@@ -68,19 +72,21 @@ func InitDB(dbType, dsn string, debug bool) error {
 		&model.StatsDaily{},
 		&model.StatsHourly{},
 		&model.StatsAPIKey{},
+		&model.RelayHealthEvent{},
 		&migrate.MigrationRecord{},
 	); err != nil {
 		return err
 	}
-	if err := migrate.AfterAutoMigrate(db); err != nil {
+	if err := migrate.AfterAutoMigrate(conn); err != nil {
 		return err
 	}
 	// Postgres: schema changes during migrations can invalidate cached prepared plans
 	// (e.g. "cached plan must not change result type"). Clear them.
-	if db.Dialector != nil && db.Dialector.Name() == "postgres" {
-		db.Exec("DEALLOCATE ALL")
-		db.Exec("DISCARD ALL")
+	if conn.Dialector != nil && conn.Dialector.Name() == "postgres" {
+		conn.Exec("DEALLOCATE ALL")
+		conn.Exec("DISCARD ALL")
 	}
+	dbStore.Store(conn)
 	return nil
 }
 
@@ -112,7 +118,11 @@ func initPostgres(dsn string, config *gorm.Config) (*gorm.DB, error) {
 }
 
 func Close() error {
-	sqlDB, err := db.DB()
+	conn := dbStore.Swap(nil)
+	if conn == nil {
+		return nil
+	}
+	sqlDB, err := conn.DB()
 	if err != nil {
 		return err
 	}
@@ -120,5 +130,5 @@ func Close() error {
 }
 
 func GetDB() *gorm.DB {
-	return db
+	return dbStore.Load()
 }

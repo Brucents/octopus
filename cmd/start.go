@@ -36,6 +36,7 @@ var startCmd = &cobra.Command{
 			return
 		}
 		shutdown.Register(op.SaveCache)
+		shutdown.Register(op.FlushHealthEventsShutdown)
 
 		if err := op.UserInit(); err != nil {
 			log.Errorf("user init error: %v", err)

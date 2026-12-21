@@ -18,6 +18,8 @@ func resetRelayRuntime(t *testing.T) {
 	reset := func() {
 		routeMu.Lock()
 		clear(routes)
+		routeSeq = 0
+		routeRev = 0
 		for stream := range routeStreams {
 			delete(routeStreams, stream)
 			close(stream)
@@ -27,11 +29,24 @@ func resetRelayRuntime(t *testing.T) {
 		clear(keyHealth)
 		clear(keyRuntimes)
 		keyAttemptSeq = 0
+		keyHealthRev = 0
 		for stream := range keyHealthStreams {
 			delete(keyHealthStreams, stream)
 			close(stream)
 		}
 		keyHealthMu.Unlock()
+		mu.Lock()
+		clear(requestsByID)
+		clear(requestsBySeq)
+		finishedOrder = nil
+		totalPayloadSize = 0
+		streamRevision = 0
+		for stream := range watchers {
+			delete(watchers, stream)
+			close(stream)
+		}
+		mu.Unlock()
+		op.ResetHealthEventsInMemory()
 	}
 	reset()
 	t.Cleanup(reset)

@@ -35,7 +35,11 @@ type upstreamResponse struct {
 	// closeIdle 非 nil 时为渠道专用代理独占客户端的空闲连接归还入口, 消费方读完事件流后必须调用。
 	// 仅流式响应会带上它: 非流式响应返回时连接已经用完, 由发起方就地归还。
 	closeIdle func()
+	// streamErr 在跨协议流式响应提交后，上游发送了失败终态（如 Responses response.failed）时记录真实上游错误。
+	streamErr func() error
 }
+
+const maxUpstreamErrorBodyBytes = 1 << 20 // 同协议流式报错读取上限 1 MiB，与 AxonHub 非流式读取保持一致。
 
 // resolveUpstreamClient 按渠道代理配置取得本轮上游请求使用的客户端。
 // 第二个返回值非 nil 时说明客户端是为渠道专用代理新建的独占实例, 不进共享连接池, 用完须调用它归还空闲连接。
@@ -121,7 +125,7 @@ func sendPassthroughStream(ctx context.Context, format llm.APIFormat, request *h
 		return nil, err
 	}
 	if response.StatusCode >= http.StatusBadRequest {
-		failure, readErr := io.ReadAll(response.Body)
+		failure, readErr := io.ReadAll(io.LimitReader(response.Body, maxUpstreamErrorBodyBytes))
 		response.Body.Close()
 		if readErr != nil {
 			return nil, &upstreamError{StatusCode: response.StatusCode, Body: string(failure), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"), time.Now()), Err: readErr}
@@ -261,6 +265,7 @@ type conversionMiddleware struct {
 	retryAfter               time.Duration // 上游响应头中的凭据冷却时间。
 	usage                    *llm.Usage    // 非流式统一响应中确认的用量。
 	committed                bool          // 流式结果已移交消费方, 停止预读拦截并由消费方归还连接。
+	postCommitErr            error         // 流式提交后上游原始事件中的失败终态（如 Responses response.failed）。
 }
 
 // OnOutboundRawRequest 在转换后的上游请求上重建客户端 User-Agent, 并应用渠道参数和自定义 Header。
@@ -287,19 +292,26 @@ func (m *conversionMiddleware) OnOutboundRawResponse(_ context.Context, response
 	return response, nil
 }
 
-// OnOutboundRawStream 在预读期间拦截 Responses 的失败终态, 避免其被转换成普通结束原因。
+// OnOutboundRawStream 在预读期间拦截 Responses 的失败终态, 并在提交后记录真实上游失败终态以防假成功。
 func (m *conversionMiddleware) OnOutboundRawStream(_ context.Context, stream streams.Stream[*httpclient.StreamEvent]) (streams.Stream[*httpclient.StreamEvent], error) {
 	if m.format != llm.APIFormatOpenAIResponse {
 		return stream, nil
 	}
 	return streams.MapErr(stream, func(event *httpclient.StreamEvent) (*httpclient.StreamEvent, error) {
-		if m.committed || event == nil {
+		if event == nil {
 			return event, nil
 		}
 		switch responses.StreamEventType(gjson.GetBytes(event.Data, "type").String()) {
-		case responses.StreamEventTypeResponseCompleted, responses.StreamEventTypeResponseFailed, responses.StreamEventTypeResponseIncomplete, responses.StreamEventTypeResponseCancelled:
+		case responses.StreamEventTypeResponseCompleted, responses.StreamEventTypeResponseFailed, responses.StreamEventTypeResponseIncomplete, responses.StreamEventTypeResponseCancelled, responses.StreamEventTypeError:
 			if _, err := inspectStreamEvent(m.format, event); err != nil {
-				return nil, fmt.Errorf("%w: %s", err, event.Data)
+				wrapped := fmt.Errorf("%w: %s", err, event.Data)
+				if !m.committed {
+					return nil, wrapped
+				}
+				// 已提交后仍允许下游转换继续向客户端写出终态事件，同时记录真实上游失败供日志与统计判定。
+				if m.postCommitErr == nil {
+					m.postCommitErr = wrapped
+				}
 			}
 		}
 		return event, nil
@@ -373,7 +385,13 @@ func sendConverted(ctx context.Context, format llm.APIFormat, raw *httpclient.Re
 			return nil, fmt.Errorf("%w: %s", err, event.Data)
 		}
 		middleware.committed = true
-		return &upstreamResponse{events: events, first: event, last: last, closeIdle: closeIdle}, nil
+		return &upstreamResponse{
+			events:    events,
+			first:     event,
+			last:      last,
+			closeIdle: closeIdle,
+			streamErr: func() error { return middleware.postCommitErr },
+		}, nil
 	}
 
 	err = events.Err()

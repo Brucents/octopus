@@ -1,11 +1,38 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { AlertCircle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, Brain, Clock, Cpu, Database, DollarSign, Gauge, KeyRound, Loader2, Square, Zap, Percent } from 'lucide-react';
+import {
+    AlertCircle,
+    AlertTriangle,
+    ArrowDownToLine,
+    ArrowRight,
+    ArrowUpFromLine,
+    Brain,
+    CheckCircle2,
+    Clock,
+    Cpu,
+    Database,
+    DollarSign,
+    Gauge,
+    History,
+    KeyRound,
+    Loader2,
+    Percent,
+    ShieldAlert,
+    Square,
+    Zap,
+} from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import JsonView from '@uiw/react-json-view';
 import { githubDarkTheme } from '@uiw/react-json-view/githubDark';
 import { githubLightTheme } from '@uiw/react-json-view/githubLight';
 import { useTheme } from '@/provider/theme';
-import { type RelayLogOverview, useLogRequestBody, useLogResponseBody, useStopRequest } from '@/api/log';
+import {
+    type AttemptRecord,
+    type RelayLogOverview,
+    useLogAttempts,
+    useLogRequestBody,
+    useLogResponseBody,
+    useStopRequest,
+} from '@/api/log';
 import { useGroup, useUpdateGroup } from '@/api/group';
 import { Protocol } from '@/api/channel';
 import { getModelIcon } from '@/lib/model-icons';
@@ -58,41 +85,101 @@ function formatRoundStartedAt(value: string) {
 }
 
 // PROTOCOL_LABELS 是协议位值对应的界面标识, 与渠道页和分组页的授权标签同一套词。
-// 键是单个协议位而非掩码组合: 日志记录的是本次请求与本轮上游各自实际使用的那一个协议。
 const PROTOCOL_LABELS: Record<number, string> = {
     [Protocol.OpenAIChatCompletion]: 'Chat',
     [Protocol.OpenAIResponse]: 'Response',
     [Protocol.AnthropicMessage]: 'Message',
 };
 
+function formatWaitReason(reason: string | undefined, t: ReturnType<typeof useTranslations<'log.card'>>): string {
+    switch (reason) {
+        case 'manual_unselected':
+            return t('waitingChannelSelection');
+        case 'all_nodes_circuit_open':
+            return t('waitAllNodesCircuitOpen');
+        case 'retry_backoff':
+            return t('waitRetryBackoff');
+        case 'group_missing':
+            return t('waitGroupMissing');
+        case 'no_available_member':
+            return t('waitNoAvailableMember');
+        default:
+            return t('waitingResponse');
+    }
+}
+
+function formatCancelReason(reason: string | undefined, t: ReturnType<typeof useTranslations<'log.card'>>): string {
+    switch (reason) {
+        case 'admin_cancel':
+            return t('cancelAdmin');
+        case 'admin_interrupt':
+            return t('cancelAdminInterrupt');
+        case 'upstream_timeout':
+            return t('cancelUpstreamTimeout');
+        case 'client_disconnect':
+            return t('cancelClientDisconnect');
+        default:
+            return reason ?? '';
+    }
+}
+
+function formatRouteAction(attempt: AttemptRecord, t: ReturnType<typeof useTranslations<'log.card'>>): { label: string; tone: 'red' | 'orange' | 'green' | 'muted' } | null {
+    if (attempt.status === 'success') return { label: t('attemptSuccess'), tone: 'green' };
+    if (attempt.status === 'interrupted') return { label: t('attemptInterrupted'), tone: 'muted' };
+    if (attempt.status === 'canceled') return { label: formatCancelReason(attempt.cancel_reason, t) || t('attemptCanceled'), tone: 'muted' };
+    switch (attempt.route_action) {
+        case 'circuit_open':
+            return { label: t('actionCircuitOpen'), tone: 'red' };
+        case 'probe_failed':
+            return { label: t('actionProbeFailed'), tone: 'red' };
+        case 'failover_next_node':
+            return { label: t('actionFailover'), tone: 'orange' };
+        case 'retry_same_node':
+            return { label: t('actionRetrySameNode'), tone: 'orange' };
+        case 'ignored':
+            return { label: t('actionIgnored'), tone: 'muted' };
+        default:
+            if (attempt.status === 'failed') return { label: t('attemptFailed'), tone: 'red' };
+            return null;
+    }
+}
+
 // LogMetrics 渲染时间、API Key、耗时、费用和 Token 指标; card 变体用于卡片栅格, footer 变体用于弹窗底部。
 function LogMetrics({ log, now, brandColor, variant }: { log: RelayLogOverview; now: number; brandColor: string; variant: 'card' | 'footer' }) {
     const cachedTokens = log.usage.prompt_tokens_details?.cached_tokens ?? 0;
-    // 缓存率取输入缓存占全部输入 Token 的比例, 无输入时为零。
+    const writeCachedTokens = log.usage.prompt_tokens_details?.write_cached_tokens ?? 0;
+    // 普通输入 Token 与后端计费口径对齐：扣除缓存读取与缓存写入，避免重复计算。
+    const normalPromptTokens = Math.max(0, log.usage.prompt_tokens - cachedTokens - writeCachedTokens);
     const cacheRate = log.usage.prompt_tokens > 0 ? Math.round((cachedTokens / log.usage.prompt_tokens) * 100) : 0;
-    // 请求进行中显示实时总耗时; 结束后只显示实际响应阶段耗时, 提交前结束时回退到总耗时。
     const requestActive = log.status === 'running' || log.status === 'committed';
-    const elapsedMs = requestActive
-        ? now - new Date(log.started_at).getTime()
+    // 主耗时始终展示端到端总耗时，避免隐藏重试与退避成本。
+    const totalMs = requestActive
+        ? Math.max(0, now - new Date(log.started_at).getTime())
         : log.duration / 1_000_000;
     const responseMs = (log.stream_duration || log.response_duration) / 1_000_000;
-    const duration = formatMilliseconds(!requestActive && responseMs > 0 ? responseMs : elapsedMs);
-    // 首字时间仅流式响应存在, 非流式或尚未提交时留空。
+    const duration = formatMilliseconds(totalMs);
     const firstToken = log.first_token_duration > 0 ? formatMilliseconds(log.first_token_duration / 1_000_000) : '-';
-    // 请求进行中使用同一份服务端快照中的字符数和流式传输时长, 结束后改用最终 Token 数。
-    const outputCount = requestActive ? log.output_chars : log.usage.completion_tokens;
+    const eventCount = log.output_events ?? log.output_chars ?? 0;
+    const outputCount = requestActive ? eventCount : log.usage.completion_tokens;
     const outputSpeed = responseMs > 0 ? outputCount / (responseMs / 1000) : 0;
-    const outputSpeedUnit = requestActive ? 'c/s' : 't/s';
+    const outputSpeedUnit = requestActive ? 'ev/s' : 't/s';
     const metrics = [
         { key: 'time', Icon: Clock, iconClassName: 'size-3.5 shrink-0', iconStyle: { color: brandColor } as CSSProperties, value: formatTime(log.started_at), cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
         { key: 'apiKey', Icon: KeyRound, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: log.api_key_name || '-', cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
         { key: 'firstToken', Icon: Zap, iconClassName: 'size-3.5 shrink-0 text-amber-500', value: firstToken, cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
-        { key: 'duration', Icon: Cpu, iconClassName: 'size-3.5 shrink-0 text-blue-500', value: duration, cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
-        { key: 'prompt', Icon: ArrowDownToLine, iconClassName: 'size-3.5 shrink-0 text-green-500', value: (log.usage.prompt_tokens - cachedTokens).toLocaleString(), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
+        {
+            key: 'duration',
+            Icon: Cpu,
+            iconClassName: 'size-3.5 shrink-0 text-blue-500',
+            value: duration,
+            title: responseMs > 0 && !requestActive ? `Total: ${duration} · Upstream: ${formatMilliseconds(responseMs)}` : undefined,
+            cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1',
+        },
+        { key: 'prompt', Icon: ArrowDownToLine, iconClassName: 'size-3.5 shrink-0 text-green-500', value: normalPromptTokens.toLocaleString(), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
         { key: 'cached', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-cyan-500', value: `${cachedTokens.toLocaleString()}`, cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
         { key: 'cacheRate', Icon: Percent, iconClassName: 'size-3.5 shrink-0 text-teal-500', value: `${cacheRate}%`, valueClassName: 'tabular-nums', cellClassName: 'col-span-4 md:col-span-1' },
-        { key: 'completion', Icon: ArrowUpFromLine, iconClassName: 'size-3.5 shrink-0 text-purple-500', value: (requestActive ? log.output_chars.toLocaleString() : log.usage.completion_tokens.toLocaleString()), cellClassName: 'col-span-4 md:col-span-1' },
-        { key: 'cacheWrite', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: (log.usage.prompt_tokens_details?.write_cached_tokens ?? 0).toLocaleString(), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
+        { key: 'completion', Icon: ArrowUpFromLine, iconClassName: 'size-3.5 shrink-0 text-purple-500', value: outputCount.toLocaleString(), cellClassName: 'col-span-4 md:col-span-1' },
+        { key: 'cacheWrite', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: writeCachedTokens.toLocaleString(), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
         { key: 'speed', Icon: Gauge, iconClassName: 'size-3.5 shrink-0 text-sky-500', value: outputSpeed > 0 ? `${outputSpeed.toFixed(0)}${outputSpeedUnit}` : '-', cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
         { key: 'cost', Icon: DollarSign, iconClassName: 'size-3.5 shrink-0 text-emerald-500', value: log.cost.toFixed(6), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
     ];
@@ -100,22 +187,13 @@ function LogMetrics({ log, now, brandColor, variant }: { log: RelayLogOverview; 
     return metrics.map((metric) => (
         <div
             key={metric.key}
-            title={metric.key === 'apiKey' ? log.api_key_name : undefined}
+            title={metric.key === 'apiKey' ? log.api_key_name : metric.title}
             className={cn('flex min-w-0 items-center gap-1.5', variant === 'card' && metric.cellClassName)}
         >
             <metric.Icon className={metric.iconClassName} style={metric.iconStyle} />
             <span>{metric.value}</span>
         </div>
     ));
-}
-
-// ObservedRound 保存弹窗打开期间观察到的一轮上游请求状态。
-interface ObservedRound {
-    round: number; // 当前请求内递增的轮次序号。
-    channelKey: string; // 本轮实际请求的渠道名称和 Key 名称, 以空格分隔。
-    error: string; // 本轮最近一次上游错误。
-    sending: boolean; // 本轮是否仍在等待上游响应。
-    startedAt: string; // 服务端记录的本轮开始时间。
 }
 
 // JsonContent 渲染请求或响应正文, 能解析为 JSON 时使用折叠视图, 否则按纯文本展示。
@@ -166,61 +244,58 @@ function JsonContent({ content, fallbackText }: { content: string | object | und
     );
 }
 
-// LogDetail 渲染日志详情弹窗内容, 仅在弹窗打开期间挂载, 由此避免列表中的卡片持有详情查询和状态。
-function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: number; errorRounds: ObservedRound[] }) {
+// LogDetail 渲染日志详情弹窗内容, 仅在弹窗打开期间挂载, 所有尝试轨迹均直接由服务端拉取。
+function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
     const t = useTranslations('log.card');
     const statusT = useTranslations('log.status');
     const [leftTab, setLeftTab] = useState<'request' | 'group'>('group');
-    const [rounds, setRounds] = useState<ObservedRound[]>(errorRounds);
-    const [observedRoundKey, setObservedRoundKey] = useState(''); // observedRoundKey 是已记入 rounds 的最近一次日志快照, 用于跳过重复渲染。
-    const [detailReady, setDetailReady] = useState(false); // 展开动画结束后才允许加载详情数据。
+    const [rightTab, setRightTab] = useState<'response' | 'attempts'>(() =>
+        log.status === 'running' || ((log.status === 'failed' || log.status === 'canceled') && !log.has_response_body)
+            ? 'attempts'
+            : 'response'
+    );
+    const [detailReady, setDetailReady] = useState(false);
     const [switchingItemId, setSwitchingItemId] = useState<number | null>(null);
-    const requestBody = useLogRequestBody(log.id, log.started_at, detailReady && leftTab === 'request');
-    const responseBody = useLogResponseBody(log.id, log.started_at, detailReady && log.status === 'success');
+
+    const requestBody = useLogRequestBody(log.request_id, detailReady && leftTab === 'request');
+    const canFetchResponseBody = detailReady && rightTab === 'response'
+        && (log.status === 'success' || log.has_response_body);
+    const responseBody = useLogResponseBody(log.request_id, log.detail_revision, canFetchResponseBody);
+    const attemptsQuery = useLogAttempts(log.request_id, log.detail_revision, detailReady && rightTab === 'attempts');
     const { data: activeGroup } = useGroup(log.group_id, detailReady, detailReady);
     const updateActiveItem = useUpdateGroup();
     const stopRequest = useStopRequest();
+
     const actualModel = log.target_model || log.model;
     const { Icon, className: iconClassName, color: brandColor } = getModelIcon(actualModel);
     const errorText = log.error ?? '';
     const requestFailed = log.status === 'failed' || log.status === 'canceled';
     const responseCommitted = log.status === 'committed';
     const requestActive = log.status === 'running' || responseCommitted;
-    const showRounds = log.status === 'running' || (requestFailed && rounds.length > 0);
-    const isWaitingForSelection = log.status === 'running' && !log.sending && activeGroup?.mode === 'manual' && activeGroup.runtime.current_model_id === 0; // isWaitingForSelection 表示手动模式请求正等待选择渠道节点。
+    const isWaitingForSelection = log.status === 'running' && !log.sending && (
+        log.wait_reason === 'manual_unselected'
+        || (activeGroup?.mode === 'manual' && activeGroup.runtime.current_model_id === 0)
+    );
+    const cachedTokens = log.usage.prompt_tokens_details?.cached_tokens ?? 0;
+    const writeCachedTokens = log.usage.prompt_tokens_details?.write_cached_tokens ?? 0;
+    const normalPromptTokens = Math.max(0, log.usage.prompt_tokens - cachedTokens - writeCachedTokens);
 
-    // 让弹窗先完成展开动画, 避免详情请求及其状态更新占用动画起步帧。
     useEffect(() => {
-        const timer = window.setTimeout(() => setDetailReady(true), 600);
+        const timer = window.setTimeout(() => setDetailReady(true), 350);
         return () => window.clearTimeout(timer);
     }, []);
 
-    // 按轮次记录本次打开期间观察到的上游请求状态, 最新一轮排在最前。
-    // 轮次来自逐次推送的日志, 需在渲染期比对已记录的快照累积, 不能仅由当前 log 推导。
-    const roundKey = log.round === 0 ? '' : `${log.round}:${log.target_channel_key}:${log.sending}:${errorText}`;
-    if (roundKey !== '' && roundKey !== observedRoundKey) {
-        setObservedRoundKey(roundKey);
-        setRounds((current) => {
-            if (!log.sending && current.every((item) => item.round !== log.round)) return current;
-            const previous = current.find((item) => item.round === log.round);
-            const startedAt = previous?.startedAt ?? log.round_started_at;
-            return [
-                {
-                    round: log.round,
-                    channelKey: log.target_channel_key,
-                    error: errorText,
-                    sending: log.sending,
-                    startedAt,
-                },
-                ...current.filter((item) => item.round !== log.round),
-            ];
-        });
-    }
+    const attempts = useMemo(() => {
+        const list = attemptsQuery.data?.attempts ?? [];
+        return [...list].reverse();
+    }, [attemptsQuery.data]);
+
+    const omittedCount = attemptsQuery.data?.omitted_count ?? 0;
 
     return (
-        <MorphingDialogContent className="relative w-[calc(100vw-2rem)] md:w-[80vw] bg-card text-card-foreground px-6 py-4 rounded-3xl h-[calc(100vh-2rem)] flex flex-col overflow-hidden">
+        <MorphingDialogContent className="relative w-[calc(100vw-2rem)] md:w-[82vw] bg-card text-card-foreground px-6 py-4 rounded-3xl h-[calc(100vh-2rem)] flex flex-col overflow-hidden">
             <MorphingDialogClose className="top-4 right-5 text-muted-foreground hover:text-foreground transition-colors" />
-            <MorphingDialogTitle className="flex flex-wrap items-center gap-2 mb-3 text-sm">
+            <MorphingDialogTitle className="flex flex-wrap items-center gap-2 mb-3 text-sm pr-8">
                 <span className="flex min-w-0 items-center gap-2 w-full md:w-auto">
                     <Icon aria-hidden="true" className={cn('hidden shrink-0 md:block', iconClassName)} width={28} height={28} />
                     <span className="shrink-0 text-xs text-muted-foreground/70"><span className="md:hidden">{PROTOCOL_LABELS[log.protocol]?.charAt(0) ?? '-'}</span><span className="hidden md:inline">{PROTOCOL_LABELS[log.protocol] ?? '-'}</span></span>
@@ -231,8 +306,8 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                             <span className="truncate">{log.reasoning_effort}</span>
                         </Badge>
                     )}
-                    {log.status === 'running' || responseCommitted
-                        ? <Loader2 className={cn('size-3.5 animate-spin', log.status === 'committed' ? 'text-green-500' : log.round > 1 ? 'text-red-500' : 'text-muted-foreground/50')} />
+                    {requestActive
+                        ? <Loader2 className={cn('size-3.5 animate-spin', log.status === 'committed' ? 'text-green-500' : log.failed_attempt_count > 0 ? 'text-red-500' : 'text-muted-foreground/50')} />
                         : <ArrowRight className="size-3.5 text-muted-foreground/50" />}
                 </span>
                 <span className="flex items-center gap-2 w-full md:w-auto">
@@ -245,11 +320,21 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                         {log.target_channel_key || '-'}
                     </Badge>
                     <span className="text-muted-foreground">{actualModel}</span>
+                    {log.failed_attempt_count > 0 && log.status === 'success' && (
+                        <Badge variant="outline" className="border-orange-500/30 bg-orange-500/10 px-1.5 py-0 text-[11px] text-orange-600 dark:text-orange-400">
+                            <History className="mr-1 size-3" />
+                            {t('retriedBadge', { count: log.failed_attempt_count })}
+                        </Badge>
+                    )}
+                </span>
+                <span className="ml-auto hidden lg:inline font-mono text-[11px] text-muted-foreground/70">
+                    {log.request_id}
                 </span>
             </MorphingDialogTitle>
 
             <MorphingDialogDescription className="flex-1 min-h-0">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 h-full min-h-0">
+                    {/* 左侧面板：实时分组控制 / 请求正文 */}
                     <div className="flex flex-col rounded-2xl border border-border bg-muted/30 overflow-hidden min-h-0">
                         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-muted/50 pl-1 pr-3 md:pr-4">
                             <Tabs value={leftTab} onValueChange={(value) => setLeftTab(value as 'request' | 'group')}>
@@ -264,9 +349,21 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                 </TabsList>
                             </Tabs>
                             {leftTab === 'request' && (
-                                <Badge variant="secondary" className="ml-auto text-xs">
-                                    {(log.usage.prompt_tokens - (log.usage.prompt_tokens_details?.cached_tokens ?? 0)).toLocaleString()} {t('tokens')}
-                                </Badge>
+                                <div className="ml-auto flex items-center gap-1.5">
+                                    {log.request_body_status === 'truncated' && (
+                                        <Badge variant="outline" className="text-[10px] border-orange-500/30 text-orange-600 dark:text-orange-400">
+                                            {t('payloadTruncated')}
+                                        </Badge>
+                                    )}
+                                    {log.request_body_status === 'evicted' && (
+                                        <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                                            {t('payloadEvicted')}
+                                        </Badge>
+                                    )}
+                                    <Badge variant="secondary" className="text-xs">
+                                        {normalPromptTokens.toLocaleString()} {t('tokens')}
+                                    </Badge>
+                                </div>
                             )}
                         </div>
                         <div className="flex-1 overflow-auto min-h-0">
@@ -284,8 +381,13 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                         <AlertCircle className="size-5" />
                                         <span>{t('detailUnavailable')}</span>
                                     </div>
+                                ) : requestBody.data?.status === 'evicted' ? (
+                                    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-muted-foreground">
+                                        <AlertCircle className="size-5" />
+                                        <span>{t('payloadEvictedHint')}</span>
+                                    </div>
                                 ) : (
-                                    <JsonContent content={requestBody.data} fallbackText={t('noRequestContent')} />
+                                    <JsonContent content={requestBody.data?.content} fallbackText={t('noRequestContent')} />
                                 )
                             ) : !activeGroup ? (
                                 <div className="flex h-full items-center justify-center px-4 text-xs text-muted-foreground">
@@ -325,7 +427,7 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                                     try {
                                                         await updateActiveItem.mutateAsync({ id: activeGroup.id, active_item_id: isCurrent ? 0 : target.item_id });
                                                         if (log.sending) {
-                                                            await stopRequest.mutateAsync({ requestId: log.id, round: log.round });
+                                                            await stopRequest.mutateAsync({ requestId: log.request_id, round: log.round });
                                                         }
                                                         toast.success(isCurrent ? t('channelCleared') : t('channelChanged'));
                                                     } catch (cause) {
@@ -355,11 +457,31 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                         </div>
                     </div>
 
+                    {/* 右侧面板：响应内容 / 调度轨迹 双 Tab（成功后仍可随时回溯所有失败与熔断轮次） */}
                     <div className="flex flex-col rounded-2xl border border-border bg-muted/30 overflow-hidden min-h-0">
-                        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-muted/50 px-3 md:px-4">
-                            <span className="text-sm font-medium text-card-foreground">
-                                {isWaitingForSelection ? t('waitingChannelSelection') : showRounds ? t('retryDetails') : requestFailed ? t('errorInfo') : t('responseContent')}
-                            </span>
+                        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-muted/50 pl-1 pr-3 md:pr-4">
+                            <Tabs value={rightTab} onValueChange={(value) => setRightTab(value as 'response' | 'attempts')}>
+                                <TabsList variant="text" className="p-0">
+                                    <TabsTrigger value="response" className="pr-0">
+                                        {requestFailed && !log.has_response_body ? t('errorInfo') : t('responseContent')}
+                                    </TabsTrigger>
+                                    <span aria-hidden="true" className="mx-1 inline-flex h-full -translate-y-px items-center text-sm font-medium leading-none text-muted-foreground/50">/</span>
+                                    <TabsTrigger value="attempts" className="pl-0 gap-1.5">
+                                        <span>{t('retryDetails')}</span>
+                                        {log.attempt_count > 0 && (
+                                            <Badge
+                                                variant="secondary"
+                                                className={cn(
+                                                    'px-1.5 py-0 text-[10px] tabular-nums',
+                                                    log.failed_attempt_count > 0 && 'bg-orange-500/15 text-orange-600 dark:text-orange-400',
+                                                )}
+                                            >
+                                                {log.attempt_count}
+                                            </Badge>
+                                        )}
+                                    </TabsTrigger>
+                                </TabsList>
+                            </Tabs>
                             <div className="ml-auto flex items-center gap-2">
                                 {log.status === 'running' && log.sending && activeGroup?.mode === 'manual' && (
                                     <button
@@ -367,7 +489,7 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                         disabled={stopRequest.isPending}
                                         onClick={async () => {
                                             try {
-                                                await stopRequest.mutateAsync({ requestId: log.id, round: log.round });
+                                                await stopRequest.mutateAsync({ requestId: log.request_id, round: log.round });
                                             } catch (cause) {
                                                 toast.error(t('stopFailed'), { description: cause instanceof Error ? cause.message : undefined });
                                             }
@@ -384,7 +506,7 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                         disabled={stopRequest.isPending}
                                         onClick={async () => {
                                             try {
-                                                await stopRequest.mutateAsync({ requestId: log.id });
+                                                await stopRequest.mutateAsync({ requestId: log.request_id });
                                             } catch (cause) {
                                                 toast.error(t('cancelFailed'), { description: cause instanceof Error ? cause.message : undefined });
                                             }
@@ -395,12 +517,27 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                         {t('cancelRequest')}
                                     </button>
                                 )}
-                                {!requestFailed && !(log.status === 'running' && log.sending && activeGroup?.mode === 'manual') && (
+                                {rightTab === 'response' && responseCommitted && (
                                     <Badge variant="secondary" className="text-xs">
-                                        {responseCommitted
-                                            ? statusT('committed')
-                                            : `${log.usage.completion_tokens.toLocaleString()} ${t('tokens')}`}
+                                        {statusT('committed')}
                                     </Badge>
+                                )}
+                                {rightTab === 'response' && !requestActive && (log.status === 'success' || log.has_response_body) && (
+                                    <>
+                                        {log.response_body_status === 'partial' && (
+                                            <Badge variant="outline" className="text-[10px] border-orange-500/30 text-orange-600 dark:text-orange-400">
+                                                {t('payloadPartial')}
+                                            </Badge>
+                                        )}
+                                        {log.response_body_status === 'truncated' && (
+                                            <Badge variant="outline" className="text-[10px] border-orange-500/30 text-orange-600 dark:text-orange-400">
+                                                {t('payloadTruncated')}
+                                            </Badge>
+                                        )}
+                                        <Badge variant="secondary" className="text-xs">
+                                            {log.usage.completion_tokens.toLocaleString()} {t('tokens')}
+                                        </Badge>
+                                    </>
                                 )}
                             </div>
                         </div>
@@ -409,52 +546,140 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                 <div className="flex h-full items-center justify-center">
                                     <Loader2 className="size-5 animate-spin text-muted-foreground" />
                                 </div>
+                            ) : rightTab === 'attempts' ? (
+                                attemptsQuery.isLoading ? (
+                                    <div className="flex h-full items-center justify-center">
+                                        <Loader2 className="size-5 animate-spin text-muted-foreground" />
+                                    </div>
+                                ) : attemptsQuery.error ? (
+                                    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive">
+                                        <AlertCircle className="size-5" />
+                                        <span>{t('attemptsLoadFailed')}</span>
+                                    </div>
+                                ) : attempts.length === 0 ? (
+                                    <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+                                        {log.status === 'running' && <Loader2 className="size-4 animate-spin" />}
+                                        {isWaitingForSelection ? t('waitingChannelSelection') : formatWaitReason(log.wait_reason, t)}
+                                    </div>
+                                ) : (
+                                    <div className="divide-y divide-border">
+                                        {log.status === 'running' && !log.sending && log.wait_reason && (
+                                            <div className="flex items-center gap-2 bg-orange-500/5 px-3 py-2 text-xs text-orange-600 dark:text-orange-400">
+                                                <Loader2 className="size-3.5 animate-spin shrink-0" />
+                                                <span>{formatWaitReason(log.wait_reason, t)}</span>
+                                            </div>
+                                        )}
+                                        {omittedCount > 0 && (
+                                            <div className="px-3 py-2 text-[11px] text-muted-foreground bg-muted/40">
+                                                {t('omittedAttempts', { count: omittedCount })}
+                                            </div>
+                                        )}
+                                        {attempts.map((attempt) => {
+                                            const actionBadge = formatRouteAction(attempt, t);
+                                            const errContent = attempt.error_detail || attempt.error_summary || '';
+                                            return (
+                                                <div key={attempt.attempt_no} className="flex flex-col gap-1.5 px-3 py-2.5 text-xs">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                                                            {formatRoundStartedAt(attempt.started_at)}
+                                                        </span>
+                                                        <span className="shrink-0 text-muted-foreground font-medium">
+                                                            {t('attemptIndex', { index: attempt.attempt_no })}
+                                                        </span>
+                                                        <span className="shrink-0 font-semibold text-foreground">
+                                                            {attempt.channel_name} · {attempt.key_name}
+                                                        </span>
+                                                        <span className="text-[11px] text-muted-foreground truncate">
+                                                            {attempt.target_model}
+                                                        </span>
+                                                        {attempt.is_probe && (
+                                                            <Badge variant="outline" className="px-1 py-0 text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
+                                                                {t('probeBadge')}
+                                                            </Badge>
+                                                        )}
+                                                        {attempt.http_status ? (
+                                                            <Badge variant="outline" className="px-1 py-0 text-[10px] tabular-nums">
+                                                                HTTP {attempt.http_status}
+                                                            </Badge>
+                                                        ) : null}
+                                                        {actionBadge && (
+                                                            <Badge
+                                                                variant="outline"
+                                                                className={cn(
+                                                                    'px-1.5 py-0 text-[10px]',
+                                                                    actionBadge.tone === 'red' && 'border-destructive/30 bg-destructive/10 text-destructive',
+                                                                    actionBadge.tone === 'orange' && 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400',
+                                                                    actionBadge.tone === 'green' && 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+                                                                    actionBadge.tone === 'muted' && 'border-border text-muted-foreground',
+                                                                )}
+                                                            >
+                                                                {actionBadge.tone === 'green' && <CheckCircle2 className="mr-0.5 size-3" />}
+                                                                {actionBadge.tone === 'red' && <ShieldAlert className="mr-0.5 size-3" />}
+                                                                {actionBadge.label}
+                                                            </Badge>
+                                                        )}
+                                                        {attempt.duration_ms > 0 && (
+                                                            <span className="tabular-nums text-[11px] text-muted-foreground">
+                                                                {formatMilliseconds(attempt.duration_ms)}
+                                                            </span>
+                                                        )}
+                                                        {attempt.status === 'running' || attempt.status === 'committed' ? (
+                                                            <Loader2 className="ml-auto size-3.5 animate-spin text-muted-foreground" />
+                                                        ) : errContent ? (
+                                                            <CopyIconButton
+                                                                text={errContent}
+                                                                className="ml-auto p-1 rounded-md text-destructive/60 hover:text-destructive hover:bg-destructive/10 transition-colors"
+                                                                copyIconClassName="size-3.5"
+                                                                checkIconClassName="size-3.5"
+                                                            />
+                                                        ) : null}
+                                                    </div>
+                                                    {(attempt.failure_class || attempt.decision_reason || attempt.failure_phase) && (
+                                                        <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                                                            {attempt.failure_phase && <span>{attempt.failure_phase}</span>}
+                                                            {attempt.failure_class && <span>· {attempt.failure_class}</span>}
+                                                            {attempt.decision_reason && <span>· {attempt.decision_reason}</span>}
+                                                            {attempt.attempts_used ? (
+                                                                <span className="tabular-nums">
+                                                                    · {attempt.attempts_used}/{attempt.attempt_budget || attempt.attempts_used}
+                                                                </span>
+                                                            ) : null}
+                                                        </div>
+                                                    )}
+                                                    {errContent && (
+                                                        <div className="text-[11px] leading-relaxed text-destructive/90 whitespace-pre-wrap wrap-break-word rounded-lg bg-destructive/5 border border-destructive/15 px-2.5 py-1.5">
+                                                            {errContent}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )
                             ) : isWaitingForSelection ? (
                                 <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
                                     <Loader2 className="size-4 animate-spin" />
                                     {t('waitingChannelSelection')}
                                 </div>
-                            ) : showRounds ? (
-                                rounds.length ? (
-                                    <div className="divide-y divide-border">
-                                        {rounds.map((round) => (
-                                            <div key={round.round} className="flex flex-col gap-1.5 px-3 py-2.5 text-xs">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="shrink-0 tabular-nums text-muted-foreground">{formatRoundStartedAt(round.startedAt)}</span>
-                                                    <span className="shrink-0 text-muted-foreground">{t('retryIndex', { index: round.round })}</span>
-                                                    <span className="shrink-0 font-semibold text-foreground">{round.channelKey || '-'}</span>
-                                                    {round.sending ? (
-                                                        <Loader2 className="ml-auto size-3.5 animate-spin text-muted-foreground" />
-                                                    ) : round.error ? (
-                                                        <CopyIconButton
-                                                            text={round.error}
-                                                            className="ml-auto p-1 rounded-md text-destructive/60 hover:text-destructive hover:bg-destructive/10 transition-colors"
-                                                            copyIconClassName="size-3.5"
-                                                            checkIconClassName="size-3.5"
-                                                        />
-                                                    ) : null}
-                                                </div>
-                                                {round.error && (
-                                                    <div className="text-[11px] leading-relaxed text-destructive/90 whitespace-pre-wrap wrap-break-word">
-                                                        {round.error}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
-                                        <Loader2 className="size-4 animate-spin" />
-                                        {t('waitingResponse')}
-                                    </div>
-                                )
+                            ) : log.status === 'running' ? (
+                                <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+                                    <Loader2 className="size-4 animate-spin" />
+                                    {formatWaitReason(log.wait_reason, t)}
+                                </div>
                             ) : responseCommitted ? (
                                 <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
                                     <Loader2 className="size-4 animate-spin" />
                                     {t('responseStreaming')}
                                 </div>
-                            ) : requestFailed ? (
-                                <JsonContent content={errorText} fallbackText={t('noResponseContent')} />
+                            ) : requestFailed && !log.has_response_body ? (
+                                <div className="p-4 space-y-2">
+                                    {log.cancel_reason && (
+                                        <Badge variant="outline" className="text-xs">
+                                            {formatCancelReason(log.cancel_reason, t)}
+                                        </Badge>
+                                    )}
+                                    <JsonContent content={errorText} fallbackText={t('noResponseContent')} />
+                                </div>
                             ) : responseBody.isLoading ? (
                                 <div className="flex h-full items-center justify-center">
                                     <Loader2 className="size-5 animate-spin text-muted-foreground" />
@@ -464,8 +689,20 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
                                     <AlertCircle className="size-5" />
                                     <span>{t('detailUnavailable')}</span>
                                 </div>
+                            ) : responseBody.data?.status === 'evicted' ? (
+                                <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-muted-foreground">
+                                    <AlertCircle className="size-5" />
+                                    <span>{t('payloadEvictedHint')}</span>
+                                </div>
                             ) : (
-                                <JsonContent content={responseBody.data} fallbackText={t('noResponseContent')} />
+                                <>
+                                    {requestFailed && errorText && (
+                                        <div className="m-3 mb-0 rounded-xl border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                                            {log.cancel_reason ? `${formatCancelReason(log.cancel_reason, t)}: ` : ''}{errorText}
+                                        </div>
+                                    )}
+                                    <JsonContent content={responseBody.data?.content} fallbackText={t('noResponseContent')} />
+                                </>
                             )}
                         </div>
                     </div>
@@ -479,24 +716,14 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
     );
 }
 
-// LogCardBody 渲染日志概览卡片, 并在弹窗打开时挂载详情面板。
+// LogCardBody 渲染日志概览卡片，状态全部直接来自服务端快照，不受滚动卸载或页面刷新影响。
 function LogCardBody({ log }: { log: RelayLogOverview }) {
     const t = useTranslations('log.card');
     const { isOpen } = useMorphingDialog();
     const [now, setNow] = useState(() => Date.now());
-    const [displayError, setDisplayError] = useState(log.error ?? ''); // 保留重试期间最近一次错误, 直到响应真正开始。
-    const [errorRounds, setErrorRounds] = useState<ObservedRound[]>(() => log.error ? [{
-        round: log.round,
-        channelKey: log.target_channel_key,
-        error: log.error,
-        sending: log.sending,
-        startedAt: log.round_started_at,
-    }] : []); // 在概览卡片存留期间收集最近五次错误, 供详情打开时直接展示。
     const actualModel = log.target_model || log.model;
     const { Icon, className: iconClassName, color: brandColor } = getModelIcon(actualModel);
     const requestRunning = log.status === 'running' || log.status === 'committed';
-    const errorText = log.error ?? '';
-    const visibleError = log.status === 'committed' || log.status === 'success' ? '' : displayError;
 
     // 仅在请求进行中或弹窗打开时按 500ms 刷新, 避免已完成日志持续触发重渲染。
     useEffect(() => {
@@ -505,28 +732,43 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
         return () => window.clearInterval(timer);
     }, [isOpen, requestRunning]);
 
-    // 新错误覆盖旧错误; 响应已开始或请求成功后清除错误提示。
-    useEffect(() => {
-        if (log.status === 'committed' || log.status === 'success') {
-            setDisplayError('');
-        } else if (errorText) {
-            setDisplayError(errorText);
+    // 卡片底部提示：
+    // 1. 运行中：展示精确对应轮次的最近错误或当前等待原因；
+    // 2. 失败/取消：展示终态错误（若因取消结束但此前有尝试报错，一并提示）；
+    // 3. 成功但经历过失败重试：展示简洁可点击的橙色重试溯源提示，不再在成功后彻底抹除痕迹。
+    const banner = useMemo(() => {
+        if (log.status === 'running') {
+            if (log.last_attempt_error) {
+                return {
+                    tone: 'red' as const,
+                    text: `${t('attemptIndex', { index: log.last_attempt_round || log.round })}: ${log.last_attempt_error}`,
+                };
+            }
+            if (!log.sending && log.wait_reason) {
+                return {
+                    tone: 'orange' as const,
+                    text: formatWaitReason(log.wait_reason, t),
+                };
+            }
+            return null;
         }
-    }, [errorText, log.status]);
-
-    useEffect(() => {
-        if (!errorText) return;
-        setErrorRounds((current) => [
-            {
-                round: log.round,
-                channelKey: log.target_channel_key,
-                error: errorText,
-                sending: log.sending,
-                startedAt: log.round_started_at,
-            },
-            ...current.filter((round) => round.round !== log.round),
-        ].slice(0, 5));
-    }, [errorText, log.round, log.target_channel_key, log.sending, log.round_started_at]);
+        if (log.status === 'failed' || log.status === 'canceled') {
+            const prefix = log.cancel_reason ? `${formatCancelReason(log.cancel_reason, t)}: ` : '';
+            const detail = log.error || log.last_attempt_error || '';
+            if (!prefix && !detail) return null;
+            return {
+                tone: 'red' as const,
+                text: `${prefix}${detail}`,
+            };
+        }
+        if (log.status === 'success' && log.failed_attempt_count > 0 && log.last_attempt_error) {
+            return {
+                tone: 'orange' as const,
+                text: `${t('retriedSummary', { count: log.failed_attempt_count, round: log.last_attempt_round || 1 })}: ${log.last_attempt_error}`,
+            };
+        }
+        return null;
+    }, [log, t]);
 
     return (
         <>
@@ -549,7 +791,7 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                     </Badge>
                                 )}
                                 {requestRunning
-                                    ? <Loader2 className={cn('size-3.5 shrink-0 animate-spin', log.status === 'committed' ? 'text-green-500' : log.round > 1 ? 'text-red-500' : 'text-muted-foreground/50')} />
+                                    ? <Loader2 className={cn('size-3.5 shrink-0 animate-spin', log.status === 'committed' ? 'text-green-500' : log.failed_attempt_count > 0 ? 'text-red-500' : 'text-muted-foreground/50')} />
                                     : <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/50" />}
                             </span>
                             <span className="flex w-full min-w-0 items-center gap-2 md:w-auto">
@@ -564,14 +806,34 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                 <span className="text-muted-foreground truncate">
                                     {actualModel}
                                 </span>
+                                {log.status === 'success' && log.failed_attempt_count > 0 && (
+                                    <Badge variant="outline" className="shrink-0 border-orange-500/30 bg-orange-500/10 px-1.5 py-0 text-[10px] text-orange-600 dark:text-orange-400">
+                                        <AlertTriangle className="mr-0.5 size-2.5" />
+                                        {t('retriedBadge', { count: log.failed_attempt_count })}
+                                    </Badge>
+                                )}
                             </span>
                         </div>
                         <div className="grid grid-cols-20 gap-x-4 gap-y-2 text-xs tabular-nums text-muted-foreground md:grid-cols-11">
                             <LogMetrics log={log} now={now} brandColor={brandColor} variant="card" />
                         </div>
-                        {visibleError && (
-                            <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 overflow-hidden">
-                                <p className="text-xs text-destructive line-clamp-1 whitespace-pre-line">{log.status === 'running' ? `${t('retryIndex', { index: log.round })}: ` : ''}{visibleError}</p>
+                        {banner && (
+                            <div
+                                className={cn(
+                                    'p-2.5 rounded-xl border overflow-hidden',
+                                    banner.tone === 'red'
+                                        ? 'bg-destructive/10 border-destructive/20'
+                                        : 'bg-orange-500/10 border-orange-500/20',
+                                )}
+                            >
+                                <p
+                                    className={cn(
+                                        'text-xs line-clamp-1 whitespace-pre-line',
+                                        banner.tone === 'red' ? 'text-destructive' : 'text-orange-700 dark:text-orange-300',
+                                    )}
+                                >
+                                    {banner.text}
+                                </p>
                             </div>
                         )}
                     </div>
@@ -579,7 +841,7 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
             </MorphingDialogTrigger>
 
             <MorphingDialogContainer>
-                <LogDetail log={log} now={now} errorRounds={errorRounds} />
+                <LogDetail log={log} now={now} />
             </MorphingDialogContainer>
         </>
     );

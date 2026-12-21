@@ -314,12 +314,21 @@
         "log": {
             "title": "日志设置",
             "clear": {
-                "label": "清空历史日志",
+                "label": "清空历史请求日志",
+                "hint": "仅移除内存中的已完成请求记录，不影响进行中请求和熔断状态。",
                 "button": "清空",
                 "clearing": "清空中..."
             },
-            "clearSuccess": "日志已清空",
-            "clearFailed": "清空失败"
+            "clearSuccess": "请求日志已清空",
+            "clearFailed": "清空失败",
+            "clearHealth": {
+                "label": "清空熔断与健康事件",
+                "hint": "清除历史熔断、冷却与恢复记录，不重置当前生效的熔断或凭据状态。",
+                "button": "清空事件",
+                "clearing": "清空中..."
+            },
+            "clearHealthSuccess": "健康事件历史已清空",
+            "clearHealthFailed": "清空健康事件失败"
         }
     },
     "group": {
@@ -339,8 +348,15 @@
             "cooling": "冷却 {seconds}s",
             "affinity": "亲和 {seconds}s",
             "circuitOpen": "熔断 {seconds}s",
+            "probing": "探测中",
+            "awaitingProbe": "待探测",
             "invalid": "已失效",
-            "missingProtocol": "协议缺失"
+            "missingProtocol": "协议缺失",
+            "reasonNodeAttemptsExhausted": "节点单轮尝试耗尽",
+            "reasonNoHealthyCredentials": "节点无可用健康凭据",
+            "reasonDistinctKeyFailures": "多把凭据连续异常",
+            "reasonProbeFailed": "恢复探测失败",
+            "reasonGrantAccessError": "模型授权不可用"
         },
         "detail": {
             "actions": {
@@ -495,9 +511,21 @@
         }
     },
     "log": {
+        "views": {
+            "requests": "请求日志",
+            "healthEvents": "熔断与健康事件"
+        },
+        "filters": {
+            "all": "全部",
+            "retried": "含重试",
+            "failed": "失败/取消",
+            "active": "进行中"
+        },
         "list": {
             "empty": "暂无日志",
-            "disconnected": "日志连接已断开，正在重连"
+            "noMatches": "没有匹配的请求日志",
+            "disconnected": "日志连接已断开，正在重连",
+            "searchPlaceholder": "搜索模型、渠道、Key、请求 ID 或报错"
         },
         "status": {
             "committed": "响应中"
@@ -518,14 +546,82 @@
             "noResponseContent": "(无响应内容)",
             "tokens": "词元",
             "retryIndex": "重试 {index}",
-            "retryDetails": "重试详情",
+            "attemptIndex": "第 {index} 次尝试",
+            "retryDetails": "调度轨迹",
+            "attemptsLoadFailed": "无法加载调度轨迹（记录可能已过期）",
+            "omittedAttempts": "已省略较早的 {count} 次常规尝试，保留了首尾及熔断关联记录",
+            "probeBadge": "探测",
+            "retriedBadge": "重试 {count} 次",
+            "retriedSummary": "经历 {count} 次失败后成功（最近失败于第 {round} 次）",
+            "payloadPartial": "部分响应",
+            "payloadTruncated": "已截断",
+            "payloadEvicted": "已回收",
+            "payloadEvictedHint": "正文因超出内存预算已被回收，请求摘要与调度轨迹仍完整保留。",
             "stopRound": "取消当前轮次",
             "stopFailed": "取消当前轮次失败",
             "cancelRequest": "取消当前请求",
             "cancelFailed": "取消当前请求失败",
             "waitingChannelSelection": "正在等待选择渠道",
+            "waitAllNodesCircuitOpen": "全部节点处于熔断冷却中，等待恢复探测",
+            "waitRetryBackoff": "等待重试间隔退避",
+            "waitGroupMissing": "分组不存在，等待分组恢复",
+            "waitNoAvailableMember": "当前没有可用渠道或凭据，等待恢复",
             "waitingResponse": "正在等待上游响应",
-            "responseStreaming": "上游已响应，流式传输正在进行"
+            "responseStreaming": "上游已响应，流式传输正在进行",
+            "cancelAdmin": "管理员取消",
+            "cancelAdminInterrupt": "管理员中止本轮",
+            "cancelUpstreamTimeout": "上游响应超时",
+            "cancelClientDisconnect": "客户端断开",
+            "attemptSuccess": "成功",
+            "attemptFailed": "失败",
+            "attemptInterrupted": "已中止",
+            "attemptCanceled": "已取消",
+            "actionCircuitOpen": "触发节点熔断",
+            "actionProbeFailed": "探测失败重熔断",
+            "actionFailover": "切换下一节点",
+            "actionRetrySameNode": "同节点重试",
+            "actionIgnored": "已忽略（旧版本）"
+        },
+        "health": {
+            "scopes": {
+                "all": "全部",
+                "node": "节点熔断",
+                "grant": "授权冷却",
+                "key": "凭据异常"
+            },
+            "searchPlaceholder": "搜索分组、渠道、模型、Key、请求 ID 或原因",
+            "refresh": "刷新",
+            "loadFailed": "加载健康事件失败",
+            "empty": "暂无熔断或健康变更记录",
+            "attemptsMeta": "尝试 {used}/{limit}",
+            "failedKeysMeta": "异常凭据 {failed} · 可用 {available}",
+            "types": {
+                "circuitOpen": "节点熔断",
+                "probeStarted": "开始探测",
+                "probeFailed": "探测失败",
+                "probeRecovered": "探测恢复",
+                "grantCooldown": "授权冷却",
+                "grantRecovered": "授权恢复",
+                "keyInvalid": "凭据失效",
+                "keyCooling": "凭据冷却",
+                "keyRecovered": "凭据恢复",
+                "keyReset": "凭据重置"
+            },
+            "reasons": {
+                "nodeAttemptsExhausted": "单节点尝试耗尽",
+                "noHealthyCredentials": "节点无可用凭据",
+                "distinctKeyFailures": "多把凭据连续异常",
+                "probeFailed": "恢复探测失败",
+                "probeSucceeded": "恢复探测成功",
+                "cooldownElapsedProbe": "熔断到期发起探测",
+                "grantAccessError": "模型不存在或无权限",
+                "keyInvalid": "鉴权失效（401/403）",
+                "keyCooling": "限流或额度不足（429/402）",
+                "requestSucceeded": "请求成功恢复",
+                "cooldownExpired": "冷却到期恢复",
+                "manualReset": "人工恢复",
+                "credentialReplaced": "凭据已更新或清理"
+            }
         }
     },
     "channel": {

@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { apiRequest } from './client';
+import { useEffect, useRef, useState } from 'react';
+import { apiRequest, queryClient } from './client';
 
 // RequestState 表示 Relay 请求的实时状态。
 export type RequestState = 'running' | 'committed' | 'success' | 'failed' | 'canceled';
@@ -16,11 +16,13 @@ export interface RelayUsage {
     } | null;
 }
 
-// RelayLogOverview 是请求状态流发送的完整进程内请求状态。
+// RelayLogOverview 是请求状态流发送的轻量进程内请求摘要。
 export interface RelayLogOverview {
     id: number;
+    request_id: string;
     status: RequestState;
     started_at: string;
+    finished_at?: string;
     duration: number;
     first_token_duration: number;
     stream_duration: number;
@@ -29,100 +31,331 @@ export interface RelayLogOverview {
     reasoning_effort: string;
     protocol: number;
     group_id: number;
+    group_name: string;
     api_key_name: string;
+    streaming: boolean;
     usage: RelayUsage;
+    usage_status?: string;
     cost: number;
+    output_events: number;
     output_chars: number;
     round: number;
+    attempt_count: number;
+    failed_attempt_count: number;
     round_started_at: string;
-    target_channel_key: string; // 本轮选中的渠道名称和 Key 名称, 以空格分隔。
+    target_channel_id: number;
+    target_channel_name: string;
+    target_channel_key_id: number;
+    target_key_name: string;
+    target_channel_model_id: number;
+    target_channel_key: string;
     target_model: string;
     target_protocol: number;
     sending: boolean;
+    phase?: string;
+    wait_reason?: string;
+    cancel_reason?: string;
     error?: string;
+    last_attempt_error?: string;
+    last_attempt_round?: number;
+    has_request_body: boolean;
+    has_response_body: boolean;
+    request_body_status?: string;
+    response_body_status?: string;
+    detail_revision: number;
 }
 
-// useClearLogs 清空已完成的内存日志。
+// AttemptRecord 是服务端记录的单轮上游尝试完整轨迹。
+export interface AttemptRecord {
+    request_id: string;
+    attempt_no: number;
+    dispatch_cycle: number;
+    group_id: number;
+    group_name: string;
+    group_config_version?: number;
+    group_item_id: number;
+    channel_id: number;
+    channel_name: string;
+    channel_model_id: number;
+    target_model: string;
+    channel_key_id: number;
+    key_name: string;
+    channel_grant_id: number;
+    inbound_protocol: number;
+    outbound_protocol: number;
+    passthrough: boolean;
+    streaming: boolean;
+    started_at: string;
+    committed_at?: string;
+    finished_at?: string;
+    duration_ms: number;
+    status: string;
+    failure_phase?: string;
+    failure_class?: string;
+    http_status?: number;
+    error_summary?: string;
+    error_detail?: string;
+    is_probe?: boolean;
+    attempt_budget?: number;
+    attempts_used?: number;
+    route_action?: string;
+    decision_reason?: string;
+    health_event_ids?: string[];
+    upstream_outcome?: string;
+    delivery_outcome?: string;
+    cancel_reason?: string;
+}
+
+export interface RequestAttemptsResponse {
+    request_id: string;
+    omitted_count: number;
+    attempts: AttemptRecord[];
+}
+
+export interface PayloadResponse {
+    status: 'available' | 'partial' | 'truncated' | 'evicted' | 'empty' | string;
+    content: string;
+}
+
+// RelayHealthEvent 是持久化的熔断、冷却、失效、探测与恢复历史事件。
+export interface RelayHealthEvent {
+    id: number;
+    event_id: string;
+    occurred_at: number;
+    scope: 'node' | 'grant' | 'key' | string;
+    event_type: string;
+    previous_state: string;
+    new_state: string;
+    group_id: number;
+    group_name: string;
+    channel_id: number;
+    channel_name: string;
+    channel_model_id: number;
+    target_model: string;
+    channel_key_id: number;
+    key_name: string;
+    group_item_id: number;
+    trigger_request_id: string;
+    trigger_attempt_no: number;
+    failure_class: string;
+    decision_reason: string;
+    http_status: number;
+    error_summary: string;
+    attempts_used: number;
+    attempt_limit: number;
+    distinct_failed_keys: number;
+    available_keys: number;
+    cooldown_until: number;
+}
+
+export interface HealthEventQueryParams {
+    group_id?: number;
+    channel_id?: number;
+    channel_model_id?: number;
+    channel_key_id?: number;
+    scope?: string;
+    event_type?: string;
+    request_id?: string;
+    limit?: number;
+}
+
+interface LogStreamEventPayload {
+    instance_id: string;
+    revision: number;
+    items?: RelayLogOverview[];
+    item?: RelayLogOverview;
+    removed_ids?: string[];
+}
+
+// useClearLogs 清空已完成的内存请求日志，服务端会同步推送 cleared 事件。
 export function useClearLogs() {
     return useMutation({
         mutationFn: () => apiRequest<null>('/api/v1/log/clear', { method: 'DELETE' }),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['logs'] });
+        },
     });
 }
 
-// useStopRequest 按是否提供轮次参数, 中止单个轮次或整个请求。
+// useClearHealthEvents 独立清空持久化的熔断与健康事件历史（不影响当前正在生效的熔断或冷却状态）。
+export function useClearHealthEvents() {
+    return useMutation({
+        mutationFn: () => apiRequest<null>('/api/v1/log/health-events', { method: 'DELETE' }),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['health-events'] });
+        },
+    });
+}
+
+// useStopRequest 按是否提供轮次参数，中止单个轮次或整个请求。
 export function useStopRequest() {
     return useMutation({
-        mutationFn: ({ requestId, round }: { requestId: number; round?: number }) =>
-            apiRequest<null>(`/api/v1/log/stop/${requestId}${round === undefined ? '' : `/${round}`}`, { method: 'POST' }),
+        mutationFn: ({ requestId, round }: { requestId: string; round?: number }) =>
+            apiRequest<null>(`/api/v1/log/stop/${encodeURIComponent(requestId)}${round === undefined ? '' : `/${round}`}`, { method: 'POST' }),
     });
 }
 
-// useLogs 订阅进程内日志概览，并按 RequestID 更新同一条记录。
+function removeLogQueryCache(requestIds: string[]) {
+    for (const requestId of requestIds) {
+        queryClient.removeQueries({ queryKey: ['logs', requestId] });
+    }
+}
+
+// useLogs 订阅版本化日志概览流：snapshot 全量对齐、upsert 增量更新、removed/cleared 同步移除。
 export function useLogs() {
     const [logs, setLogs] = useState<RelayLogOverview[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
+    const instanceIdRef = useRef<string>('');
 
     useEffect(() => {
-        const source = new EventSource('./api/v1/log/overview/stream', { withCredentials: true });
+        let disposed = false;
+        let source: EventSource | null = null;
+        let reconnectTimer: number | undefined;
 
-        source.onopen = () => {
-            setError(null);
-            setIsLoading(false);
-        };
-        source.addEventListener('log', (event) => {
-            let next: RelayLogOverview;
-            try {
-                next = JSON.parse((event as MessageEvent<string>).data) as RelayLogOverview;
-            } catch {
-                setError(new Error('Invalid log update'));
-                return;
-            }
-            setIsLoading(false);
-            setError(null);
-            // 列表始终按 ID 倒序: 命中已有记录时原地替换, 新记录插入到首个更小 ID 之前,
-            // 由此避免每条更新重排整个列表, 并保留未变更记录的引用以跳过卡片重渲染。
-            setLogs((current) => {
-                const index = current.findIndex((item) => item.id === next.id);
-                if (index >= 0) {
-                    const updated = current.slice();
-                    updated[index] = next;
-                    return updated;
+        const connect = () => {
+            if (disposed) return;
+            source = new EventSource('./api/v1/log/overview/stream', { withCredentials: true });
+
+            source.onopen = () => {
+                setError(null);
+                setIsLoading(false);
+            };
+
+            source.addEventListener('snapshot', (event) => {
+                let payload: LogStreamEventPayload;
+                try {
+                    payload = JSON.parse((event as MessageEvent<string>).data) as LogStreamEventPayload;
+                } catch {
+                    setError(new Error('Invalid log snapshot'));
+                    return;
                 }
-                const position = current.findIndex((item) => item.id < next.id);
-                if (position < 0) return [...current, next];
-                return [...current.slice(0, position), next, ...current.slice(position)];
+                if (instanceIdRef.current && payload.instance_id && instanceIdRef.current !== payload.instance_id) {
+                    queryClient.removeQueries({ queryKey: ['logs'] });
+                }
+                instanceIdRef.current = payload.instance_id ?? '';
+                setIsLoading(false);
+                setError(null);
+                setLogs(payload.items ?? []);
             });
-        });
-        source.onerror = () => {
-            setIsLoading(false);
-            setError(new Error('Log stream disconnected'));
+
+            source.addEventListener('upsert', (event) => {
+                let payload: LogStreamEventPayload;
+                try {
+                    payload = JSON.parse((event as MessageEvent<string>).data) as LogStreamEventPayload;
+                } catch {
+                    setError(new Error('Invalid log update'));
+                    return;
+                }
+                const next = payload.item;
+                if (!next) return;
+                setIsLoading(false);
+                setError(null);
+                setLogs((current) => {
+                    const index = current.findIndex((item) => item.request_id === next.request_id);
+                    if (index >= 0) {
+                        const updated = current.slice();
+                        updated[index] = next;
+                        return updated;
+                    }
+                    const position = current.findIndex((item) => item.id < next.id);
+                    if (position < 0) return [...current, next];
+                    return [...current.slice(0, position), next, ...current.slice(position)];
+                });
+            });
+
+            const handleRemoval = (event: Event) => {
+                let payload: LogStreamEventPayload;
+                try {
+                    payload = JSON.parse((event as MessageEvent<string>).data) as LogStreamEventPayload;
+                } catch {
+                    return;
+                }
+                const removed = payload.removed_ids ?? [];
+                if (removed.length === 0) return;
+                const removedSet = new Set(removed);
+                removeLogQueryCache(removed);
+                setLogs((current) => current.filter((item) => !removedSet.has(item.request_id)));
+            };
+
+            source.addEventListener('removed', handleRemoval);
+            source.addEventListener('cleared', handleRemoval);
+
+            source.addEventListener('resync', () => {
+                source?.close();
+                reconnectTimer = window.setTimeout(connect, 200);
+            });
+
+            source.onerror = () => {
+                setIsLoading(false);
+                setError(new Error('Log stream disconnected'));
+            };
         };
+
+        connect();
 
         return () => {
-            source.close();
+            disposed = true;
+            if (reconnectTimer !== undefined) {
+                window.clearTimeout(reconnectTimer);
+            }
+            source?.close();
         };
     }, []);
 
     return { logs, isLoading, error };
 }
 
-// useLogRequestBody 在调用方启用时按需获取指定日志的请求体。
-export function useLogRequestBody(id: number, startedAt: string, enabled: boolean) {
+// useLogAttempts 在详情弹窗打开时拉取服务端保存的完整调度与重试尝试轨迹，并随 detailRevision 自动同步。
+export function useLogAttempts(requestId: string, detailRevision: number, enabled: boolean) {
     return useQuery({
-        queryKey: ['logs', id, startedAt, 'request-body'],
-        queryFn: () => apiRequest<string>(`/api/v1/log/request-body/${id}`),
-        enabled,
-        staleTime: Infinity,
+        queryKey: ['logs', requestId, 'attempts', detailRevision],
+        queryFn: ({ signal }) => apiRequest<RequestAttemptsResponse>(`/api/v1/log/requests/${encodeURIComponent(requestId)}/attempts`, { signal }),
+        enabled: enabled && Boolean(requestId),
+        staleTime: 5_000,
+        retry: false,
     });
 }
 
-// useLogResponseBody 在调用方启用时获取指定日志的最终响应体。
-export function useLogResponseBody(id: number, startedAt: string, enabled: boolean) {
+// useLogRequestBody 在调用方启用时按需获取指定日志的请求体与采集状态。
+export function useLogRequestBody(requestId: string, enabled: boolean) {
     return useQuery({
-        queryKey: ['logs', id, startedAt, 'response-body'],
-        queryFn: () => apiRequest<string>(`/api/v1/log/response-body/${id}`),
+        queryKey: ['logs', requestId, 'request-body'],
+        queryFn: ({ signal }) => apiRequest<PayloadResponse>(`/api/v1/log/request-body/${encodeURIComponent(requestId)}`, { signal }),
+        enabled: enabled && Boolean(requestId),
+        staleTime: 60_000,
+        retry: false,
+    });
+}
+
+// useLogResponseBody 在调用方启用时按需获取指定日志的响应体（含失败/取消时的部分响应）。
+export function useLogResponseBody(requestId: string, detailRevision: number, enabled: boolean) {
+    return useQuery({
+        queryKey: ['logs', requestId, 'response-body', detailRevision],
+        queryFn: ({ signal }) => apiRequest<PayloadResponse>(`/api/v1/log/response-body/${encodeURIComponent(requestId)}`, { signal }),
+        enabled: enabled && Boolean(requestId),
+        staleTime: 60_000,
+        retry: false,
+    });
+}
+
+// useHealthEvents 查询持久化的熔断、冷却、失效、探测与恢复事件历史。
+export function useHealthEvents(params: HealthEventQueryParams, enabled = true) {
+    const search = new URLSearchParams();
+    if (params.group_id) search.set('group_id', String(params.group_id));
+    if (params.channel_id) search.set('channel_id', String(params.channel_id));
+    if (params.channel_model_id) search.set('channel_model_id', String(params.channel_model_id));
+    if (params.channel_key_id) search.set('channel_key_id', String(params.channel_key_id));
+    if (params.scope) search.set('scope', params.scope);
+    if (params.event_type) search.set('event_type', params.event_type);
+    if (params.request_id) search.set('request_id', params.request_id);
+    if (params.limit) search.set('limit', String(params.limit));
+    const queryStr = search.toString();
+
+    return useQuery({
+        queryKey: ['health-events', params],
+        queryFn: ({ signal }) => apiRequest<RelayHealthEvent[]>(`/api/v1/log/health-events${queryStr ? `?${queryStr}` : ''}`, { signal }),
         enabled,
-        staleTime: Infinity,
+        refetchInterval: enabled ? 10_000 : false,
     });
 }

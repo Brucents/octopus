@@ -2,10 +2,10 @@ package handlers
 
 import (
 	"net/http"
-	"runtime"
 	"strconv"
 	"time"
 
+	"github.com/bestruirui/octopus/internal/op"
 	"github.com/bestruirui/octopus/internal/relay"
 	"github.com/bestruirui/octopus/internal/server/middleware"
 	"github.com/bestruirui/octopus/internal/server/resp"
@@ -20,6 +20,10 @@ func init() {
 		AddRoute(
 			router.NewRoute("/overview/stream", http.MethodGet).
 				Handle(streamOverview),
+		).
+		AddRoute(
+			router.NewRoute("/requests/:id/attempts", http.MethodGet).
+				Handle(getRequestAttempts),
 		).
 		AddRoute(
 			router.NewRoute("/request-body/:id", http.MethodGet).
@@ -40,74 +44,152 @@ func init() {
 		AddRoute(
 			router.NewRoute("/clear", http.MethodDelete).
 				Handle(clearLog),
+		).
+		AddRoute(
+			router.NewRoute("/health-events", http.MethodGet).
+				Handle(getHealthEvents),
+		).
+		AddRoute(
+			router.NewRoute("/health-events", http.MethodDelete).
+				Handle(clearHealthEvents),
 		)
 }
 
-// stopRequest 按是否提供轮次参数, 中止单个轮次或整个请求。
+// stopRequest 按是否提供轮次参数，中止单个轮次或整个请求；不存在返回 404，状态冲突返回 409。
 func stopRequest(c *gin.Context) {
-	requestID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
+	requestID := c.Param("id")
+	if requestID == "" {
 		resp.Error(c, http.StatusBadRequest, "invalid request id")
 		return
 	}
+	var result relay.ControlResult
 	if roundText := c.Param("round"); roundText != "" {
 		round, err := strconv.Atoi(roundText)
 		if err != nil || round < 1 {
 			resp.Error(c, http.StatusBadRequest, "invalid round")
 			return
 		}
-		relay.Interrupt(requestID, round)
+		result = relay.Interrupt(requestID, round)
 	} else {
-		relay.CancelRequest(requestID)
+		result = relay.CancelRequest(requestID)
 	}
-	c.Status(http.StatusNoContent)
+	switch result {
+	case relay.ControlNotFound:
+		resp.Error(c, http.StatusNotFound, "request not found")
+	case relay.ControlConflict:
+		resp.Error(c, http.StatusConflict, "request or round is no longer active")
+	default:
+		c.Status(http.StatusNoContent)
+	}
 }
 
-// clearLog 删除全部已完成的请求记录，并在释放记录引用后主动执行垃圾回收。
+// clearLog 删除全部已完成的请求记录并广播同步事件，不再手动调用阻塞式 runtime.GC。
 func clearLog(c *gin.Context) {
 	relay.Clear()
-	runtime.GC()
 	c.Status(http.StatusNoContent)
 }
 
-// getRequestBody 返回指定请求的原始请求体。
+// getRequestAttempts 返回指定请求的完整调度与重试尝试轨迹。
+func getRequestAttempts(c *gin.Context) {
+	id := c.Param("id")
+	if id == "" {
+		resp.Error(c, http.StatusBadRequest, "invalid request id")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	attempts, ok := relay.RequestAttempts(id)
+	if !ok {
+		resp.Error(c, http.StatusNotFound, "request not found")
+		return
+	}
+	resp.Success(c, attempts)
+}
+
+// getRequestBody 返回指定请求的原始请求体与采集状态。
 func getRequestBody(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
+	id := c.Param("id")
+	if id == "" {
 		resp.Error(c, http.StatusBadRequest, "invalid request id")
 		return
 	}
-	resp.Success(c, relay.RequestBody(id))
+	c.Header("Cache-Control", "private, no-store")
+	payload, ok := relay.RequestPayload(id)
+	if !ok {
+		resp.Error(c, http.StatusNotFound, "request not found")
+		return
+	}
+	resp.Success(c, payload)
 }
 
-// getResponseBody 返回指定请求当前保存的响应体。
+// getResponseBody 返回指定请求保存的响应体（含部分响应）与采集状态。
 func getResponseBody(c *gin.Context) {
-	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil {
+	id := c.Param("id")
+	if id == "" {
 		resp.Error(c, http.StatusBadRequest, "invalid request id")
 		return
 	}
-	resp.Success(c, relay.ResponseBody(id))
+	c.Header("Cache-Control", "private, no-store")
+	payload, ok := relay.ResponsePayload(id)
+	if !ok {
+		resp.Error(c, http.StatusNotFound, "request not found")
+		return
+	}
+	resp.Success(c, payload)
 }
 
-// streamOverview 逐条发送建立连接时的概览及后续请求更新。
+// getHealthEvents 查询持久化的熔断、冷却、失效、探测与恢复事件历史。
+func getHealthEvents(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	filter := op.HealthEventFilter{
+		Scope:     c.Query("scope"),
+		EventType: c.Query("event_type"),
+		RequestID: c.Query("request_id"),
+	}
+	if v, err := strconv.Atoi(c.Query("group_id")); err == nil && v > 0 {
+		filter.GroupID = v
+	}
+	if v, err := strconv.Atoi(c.Query("channel_id")); err == nil && v > 0 {
+		filter.ChannelID = v
+	}
+	if v, err := strconv.Atoi(c.Query("channel_model_id")); err == nil && v > 0 {
+		filter.ChannelModelID = v
+	}
+	if v, err := strconv.Atoi(c.Query("channel_key_id")); err == nil && v > 0 {
+		filter.ChannelKeyID = v
+	}
+	if v, err := strconv.Atoi(c.Query("group_item_id")); err == nil && v > 0 {
+		filter.GroupItemID = v
+	}
+	if v, err := strconv.Atoi(c.Query("limit")); err == nil && v > 0 {
+		filter.Limit = v
+	}
+	events, err := op.QueryHealthEvents(c.Request.Context(), filter)
+	if err != nil {
+		resp.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	resp.Success(c, events)
+}
+
+// clearHealthEvents 独立清空健康事件历史（不影响当前正在生效的熔断或冷却状态）。
+func clearHealthEvents(c *gin.Context) {
+	if err := op.ClearHealthEvents(c.Request.Context()); err != nil {
+		resp.Error(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// streamOverview 发送版本化初始快照与后续增量/淘汰/清空事件。
 func streamOverview(c *gin.Context) {
 	prepareSSE(c)
 	snapshot, updates := relay.OpenRequestStream()
 	defer relay.CloseRequestStream(updates)
-	if len(snapshot) == 0 {
-		// Flush a real SSE comment so proxies forward the empty-state response immediately.
-		if _, err := c.Writer.Write([]byte(": connected\n\n")); err != nil {
-			return
-		}
-		c.Writer.Flush()
+
+	if err := sse.Encode(c.Writer, sse.Event{Event: snapshot.Event, Data: snapshot}); err != nil {
+		return
 	}
-	for _, request := range snapshot {
-		if err := sse.Encode(c.Writer, sse.Event{Event: "log", Data: request}); err != nil {
-			return
-		}
-		c.Writer.Flush()
-	}
+	c.Writer.Flush()
 
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
@@ -120,11 +202,14 @@ func streamOverview(c *gin.Context) {
 				return
 			}
 			c.Writer.Flush()
-		case request, ok := <-updates:
+		case event, ok := <-updates:
 			if !ok {
+				// 服务端通道拥塞关闭时显式通知客户端立即重连全量同步。
+				_ = sse.Encode(c.Writer, sse.Event{Event: "resync", Data: map[string]bool{"resync": true}})
+				c.Writer.Flush()
 				return
 			}
-			if err := sse.Encode(c.Writer, sse.Event{Event: "log", Data: request}); err != nil {
+			if err := sse.Encode(c.Writer, sse.Event{Event: event.Event, Data: event}); err != nil {
 				return
 			}
 			c.Writer.Flush()

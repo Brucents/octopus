@@ -26,6 +26,21 @@ const (
 	failureNode
 )
 
+func (c failureClass) String() string {
+	switch c {
+	case failureKeyInvalid:
+		return "key_invalid"
+	case failureKeyCooldown:
+		return "key_cooldown"
+	case failureGrantCooldown:
+		return "grant_cooldown"
+	case failureNode:
+		return "node"
+	default:
+		return "other"
+	}
+}
+
 var (
 	errNonStreamResponseTimeout = errors.New("upstream non-stream response timeout")
 	errStreamFirstEventTimeout  = errors.New("upstream stream first event timeout")

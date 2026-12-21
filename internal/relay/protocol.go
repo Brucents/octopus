@@ -15,6 +15,7 @@ import (
 	"github.com/looplj/axonhub/llm/transformer/anthropic"
 	"github.com/looplj/axonhub/llm/transformer/openai"
 	"github.com/looplj/axonhub/llm/transformer/openai/responses"
+	"github.com/tidwall/gjson"
 )
 
 // buildPassthroughRequest 构造同协议透传的上游请求: 目标地址, 认证和请求体由渠道决定, 客户端的其余请求头和查询参数
@@ -79,6 +80,14 @@ func inspectStreamEvent(format llm.APIFormat, event *httpclient.StreamEvent) (bo
 				failure.Detail.Message = "openai stream error"
 			}
 			return true, &llm.ResponseError{Detail: failure.Detail}
+		}
+		// 跨协议转换（例如 Responses response.failed -> Chat）会以 finish_reason="error" 表达失败终态，
+		// 后续可能紧跟 [DONE]；此处返回错误但允许已提交流继续转发剩余收尾事件。
+		parsed := gjson.ParseBytes(event.Data)
+		for _, choice := range parsed.Get("choices").Array() {
+			if choice.Get("finish_reason").String() == "error" {
+				return false, &llm.ResponseError{Detail: llm.ErrorDetail{Message: "stream finished with error", Type: "stream_error"}}
+			}
 		}
 		return false, nil
 

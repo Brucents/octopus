@@ -314,12 +314,21 @@
         "log": {
             "title": "Log Settings",
             "clear": {
-                "label": "Clear History Logs",
+                "label": "Clear Completed Request Logs",
+                "hint": "Removes completed in-memory request logs without affecting active requests or circuit states.",
                 "button": "Clear",
                 "clearing": "Clearing..."
             },
-            "clearSuccess": "Logs cleared",
-            "clearFailed": "Failed to clear logs"
+            "clearSuccess": "Request logs cleared",
+            "clearFailed": "Failed to clear logs",
+            "clearHealth": {
+                "label": "Clear Circuit & Health Events",
+                "hint": "Removes persisted circuit-break, cooldown, and recovery history without resetting active cooldowns.",
+                "button": "Clear Events",
+                "clearing": "Clearing..."
+            },
+            "clearHealthSuccess": "Health event history cleared",
+            "clearHealthFailed": "Failed to clear health events"
         }
     },
     "group": {
@@ -339,8 +348,15 @@
             "cooling": "Cooling {seconds}s",
             "affinity": "Affinity {seconds}s",
             "circuitOpen": "Circuit open {seconds}s",
+            "probing": "Probing",
+            "awaitingProbe": "Awaiting probe",
             "invalid": "Invalid",
-            "missingProtocol": "Missing protocol"
+            "missingProtocol": "Missing protocol",
+            "reasonNodeAttemptsExhausted": "Node attempt budget exhausted",
+            "reasonNoHealthyCredentials": "No healthy credentials left",
+            "reasonDistinctKeyFailures": "Multiple credentials failing",
+            "reasonProbeFailed": "Recovery probe failed",
+            "reasonGrantAccessError": "Model access denied or unavailable"
         },
         "detail": {
             "actions": {
@@ -495,9 +511,21 @@
         }
     },
     "log": {
+        "views": {
+            "requests": "Request Logs",
+            "healthEvents": "Circuit & Health Events"
+        },
+        "filters": {
+            "all": "All",
+            "retried": "Retried",
+            "failed": "Failed / Canceled",
+            "active": "Active"
+        },
         "list": {
             "empty": "No logs yet",
-            "disconnected": "Log stream disconnected, reconnecting"
+            "noMatches": "No matching request logs",
+            "disconnected": "Log stream disconnected, reconnecting",
+            "searchPlaceholder": "Search model, channel, key, request ID or error"
         },
         "status": {
             "committed": "Responding"
@@ -518,14 +546,82 @@
             "noResponseContent": "(No response content)",
             "tokens": "tokens",
             "retryIndex": "Retry {index}",
-            "retryDetails": "Retry Details",
+            "attemptIndex": "Attempt #{index}",
+            "retryDetails": "Dispatch Trace",
+            "attemptsLoadFailed": "Unable to load dispatch trace (entry may have expired)",
+            "omittedAttempts": "Omitted {count} earlier routine attempts; kept first/last and circuit-related attempts",
+            "probeBadge": "Probe",
+            "retriedBadge": "{count} retries",
+            "retriedSummary": "Succeeded after {count} failed attempt(s) (last failure on #{round})",
+            "payloadPartial": "Partial",
+            "payloadTruncated": "Truncated",
+            "payloadEvicted": "Evicted",
+            "payloadEvictedHint": "Payload was evicted due to memory budget; request summary and dispatch trace remain available.",
             "stopRound": "Cancel Current Round",
             "stopFailed": "Failed to cancel current round",
             "cancelRequest": "Cancel Current Request",
             "cancelFailed": "Failed to cancel current request",
             "waitingChannelSelection": "Waiting for channel selection",
+            "waitAllNodesCircuitOpen": "All nodes are circuit-broken; waiting for recovery probe",
+            "waitRetryBackoff": "Waiting for retry backoff",
+            "waitGroupMissing": "Group not found; waiting for recovery",
+            "waitNoAvailableMember": "No available channel or credential; waiting for recovery",
             "waitingResponse": "Waiting for upstream response",
-            "responseStreaming": "Upstream responded; streaming is in progress"
+            "responseStreaming": "Upstream responded; streaming is in progress",
+            "cancelAdmin": "Canceled by admin",
+            "cancelAdminInterrupt": "Interrupted by admin",
+            "cancelUpstreamTimeout": "Upstream timeout",
+            "cancelClientDisconnect": "Client disconnected",
+            "attemptSuccess": "Success",
+            "attemptFailed": "Failed",
+            "attemptInterrupted": "Interrupted",
+            "attemptCanceled": "Canceled",
+            "actionCircuitOpen": "Circuit opened",
+            "actionProbeFailed": "Probe failed",
+            "actionFailover": "Failover next node",
+            "actionRetrySameNode": "Retry same node",
+            "actionIgnored": "Ignored (stale)"
+        },
+        "health": {
+            "scopes": {
+                "all": "All",
+                "node": "Node Circuits",
+                "grant": "Grant Cooldowns",
+                "key": "Credential Issues"
+            },
+            "searchPlaceholder": "Search group, channel, model, key, request ID or reason",
+            "refresh": "Refresh",
+            "loadFailed": "Failed to load health events",
+            "empty": "No circuit or health events yet",
+            "attemptsMeta": "Attempts {used}/{limit}",
+            "failedKeysMeta": "Failing keys {failed} · Available {available}",
+            "types": {
+                "circuitOpen": "Circuit Open",
+                "probeStarted": "Probe Started",
+                "probeFailed": "Probe Failed",
+                "probeRecovered": "Probe Recovered",
+                "grantCooldown": "Grant Cooldown",
+                "grantRecovered": "Grant Recovered",
+                "keyInvalid": "Key Invalid",
+                "keyCooling": "Key Cooling",
+                "keyRecovered": "Key Recovered",
+                "keyReset": "Key Reset"
+            },
+            "reasons": {
+                "nodeAttemptsExhausted": "Node attempts exhausted",
+                "noHealthyCredentials": "No healthy credentials",
+                "distinctKeyFailures": "Multiple credentials failing",
+                "probeFailed": "Recovery probe failed",
+                "probeSucceeded": "Recovery probe succeeded",
+                "cooldownElapsedProbe": "Cooldown elapsed, probing",
+                "grantAccessError": "Model unavailable or forbidden",
+                "keyInvalid": "Authentication failed (401/403)",
+                "keyCooling": "Rate limited or quota exceeded (429/402)",
+                "requestSucceeded": "Recovered on success",
+                "cooldownExpired": "Cooldown expired",
+                "manualReset": "Manually reset",
+                "credentialReplaced": "Credential updated or cleared"
+            }
         }
     },
     "channel": {

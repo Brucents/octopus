@@ -101,7 +101,7 @@ func TestNodeKeyRetrySkipsBrokenMembers(t *testing.T) {
 }
 
 func TestNodeBudgetFastFailoverWith100Keys(t *testing.T) {
-	for _, failure := range []error{testUpstreamError(502, "bad gateway"), testUpstreamError(400, "invalid request"), errNonStreamResponseTimeout, errStreamFirstEventTimeout} {
+	for _, failure := range []error{testUpstreamError(502, "bad gateway"), errNonStreamResponseTimeout, errStreamFirstEventTimeout} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			resetRelayRuntime(t)
 			group := routeTestGroup(100)
@@ -137,6 +137,45 @@ func TestNodeBudgetFastFailoverWith100Keys(t *testing.T) {
 				t.Fatal("node error invalidated individual keys")
 			}
 		})
+	}
+}
+
+func TestClientError400FailsOverWithoutOpeningSharedCircuit(t *testing.T) {
+	resetRelayRuntime(t)
+	group := routeTestGroup(100)
+	backup := appendBackupNode(&group)
+	items, nodes := map[int]bool{}, map[int]bool{}
+	failure := testUpstreamError(400, "invalid request")
+	for attempt := 1; attempt <= 2; attempt++ {
+		item := pickGroupItem(group, items, nil, nodes)
+		if item.ChannelModelID != 10 || item.ChannelKeyID != attempt {
+			t.Fatalf("attempt %d picked %+v", attempt, item)
+		}
+		items[item.ID] = true
+		exhausted := recordRouteFailure(group, item.ID, attempt, failure)
+		if exhausted != (attempt == 2) {
+			t.Fatalf("attempt %d exhausted=%v", attempt, exhausted)
+		}
+		if exhausted {
+			nodes[item.ChannelModelID] = true
+		}
+	}
+	// 本请求仍会立即切换到备用节点，避免单节点不兼容某参数导致卡死。
+	item := pickGroupItem(group, items, nil, nodes)
+	if item.ID != backup.ID {
+		t.Fatalf("400 did not fail over current request to backup: %+v", item)
+	}
+	recordRouteSuccess(group, item.ID)
+	state := RouteStateOf(group)
+	if len(state.NodeCooldowns) != 0 {
+		t.Fatalf("400 client error unexpectedly opened shared node circuit: %+v", state)
+	}
+	if state.AffinityUntil != 0 {
+		t.Fatalf("400 client error unexpectedly armed backup affinity: %+v", state)
+	}
+	// 后续其他正常请求仍然可以正常命中主节点。
+	if got := pickGroupItem(group, nil, nil, nil); got.ChannelModelID != 10 {
+		t.Fatalf("next healthy request was blocked from primary node: %+v", got)
 	}
 }
 

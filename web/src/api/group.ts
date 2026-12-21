@@ -57,11 +57,25 @@ interface GroupGrantMatches {
     counts: number[];
 }
 
+// CooldownDetail 描述节点熔断或授权冷却的触发原因与关联请求。
+export interface CooldownDetail {
+    until: number;
+    event_id?: string;
+    decision_reason?: string;
+    failure_class?: string;
+    http_status?: number;
+    error_summary?: string;
+    trigger_request_id?: string;
+    trigger_attempt_no?: number;
+    updated_at?: number;
+}
+
 // GroupRuntime 是分组的实时路由状态。
 // current_model_id 表示当前选中的渠道模型节点（手动模式下即人工锁定节点）；
 // current_item_id 表示最近一次实际调度的成员，尚未发生调度时为 0。
 export interface GroupRuntime {
     group_id: number;
+    revision?: number;
     current_item_id: number;
     probe_item_id: number;
     current_model_id: number;
@@ -69,6 +83,8 @@ export interface GroupRuntime {
     affinity_until: number;
     cooldowns: Record<number, number>;
     node_cooldowns: Record<number, number>;
+    cooldown_details?: Record<number, CooldownDetail>;
+    node_cooldown_details?: Record<number, CooldownDetail>;
     key_health: Record<number, KeyHealthState>;
     rr_cursor: Record<number, number>; // 各渠道模型节点下一次轮询的起始下标。
 }
@@ -111,11 +127,80 @@ export interface GroupUpdateRequest extends Partial<GroupCreateRequest> {
     active_item_id?: number; // 手动模式指定的当前成员，0 表示取消选择。
 }
 
+// keyHealthVersionTracker 跨分组记录每把凭据已观察到的最新状态（含已恢复删除的条目），
+// 避免较旧的 runtime 快照覆盖刚刚到达的 key_health 恢复或异常事件。
+const keyHealthVersionTracker = new Map<number, { revision: number; updatedAt: number; status: KeyHealthState['status'] }>();
+
+function recordKeyHealthVersion(state: KeyHealthState): boolean {
+    const prev = keyHealthVersionTracker.get(state.channel_key_id);
+    const rev = state.revision ?? 0;
+    if (prev) {
+        if (rev > 0 && prev.revision > 0 && rev < prev.revision) return false;
+        if ((rev === 0 || prev.revision === 0) && state.updated_at < prev.updatedAt) return false;
+    }
+    keyHealthVersionTracker.set(state.channel_key_id, {
+        revision: Math.max(rev, prev?.revision ?? 0),
+        updatedAt: Math.max(state.updated_at, prev?.updatedAt ?? 0),
+        status: state.status,
+    });
+    return true;
+}
+
+function mergeGroupRuntime(current: Group | undefined, update: GroupRuntime): Group | undefined {
+    if (!current || current.id !== update.group_id) return current;
+    const currentRev = current.runtime.revision ?? 0;
+    const incomingRev = update.revision ?? 0;
+    if (incomingRev > 0 && currentRev > 0 && incomingRev < currentRev) {
+        return current;
+    }
+    const mergedKeyHealth: Record<number, KeyHealthState> = { ...(update.key_health ?? {}) };
+    // 对齐已观察到的最新 key_health 版本：如果某把凭据已在更高版本恢复 OK，不得被旧快照复活。
+    for (const keyIdText of Object.keys(mergedKeyHealth)) {
+        const keyId = Number(keyIdText);
+        const snapState = mergedKeyHealth[keyId];
+        const tracked = keyHealthVersionTracker.get(keyId);
+        if (!tracked) continue;
+        const snapRev = snapState.revision ?? 0;
+        const isStale = snapRev > 0 && tracked.revision > 0
+            ? snapRev < tracked.revision
+            : snapState.updated_at < tracked.updatedAt;
+        if (isStale) {
+            if (tracked.status === 'ok') {
+                delete mergedKeyHealth[keyId];
+            } else if (current.runtime.key_health?.[keyId]) {
+                mergedKeyHealth[keyId] = current.runtime.key_health[keyId];
+            }
+        }
+    }
+    // 如果当前缓存里有比快照更新的非 OK 凭据状态，同样保留。
+    for (const keyIdText of Object.keys(current.runtime.key_health ?? {})) {
+        const keyId = Number(keyIdText);
+        if (mergedKeyHealth[keyId]) continue;
+        const curState = current.runtime.key_health[keyId];
+        const tracked = keyHealthVersionTracker.get(keyId);
+        if (tracked && tracked.status !== 'ok') {
+            mergedKeyHealth[keyId] = curState;
+        }
+    }
+    return {
+        ...current,
+        runtime: {
+            ...update,
+            key_health: mergedKeyHealth,
+        },
+    };
+}
+
 // 凭据健康跨分组共享；只更新引用该凭据的缓存，并忽略旧事件。
 export function applyGroupKeyHealthUpdate(group: Group | undefined, update: KeyHealthState) {
     if (!group?.items.some((item) => item.channel_key_id === update.channel_key_id)) return group;
     const existing = group.runtime.key_health?.[update.channel_key_id];
-    if (existing && existing.updated_at > update.updated_at) return group;
+    const incomingRev = update.revision ?? 0;
+    const existingRev = existing?.revision ?? 0;
+    if (existing) {
+        if (incomingRev > 0 && existingRev > 0 && incomingRev < existingRev) return group;
+        if ((incomingRev === 0 || existingRev === 0) && existing.updated_at > update.updated_at) return group;
+    }
     const keyHealth = { ...group.runtime.key_health };
     if (update.status === 'ok') delete keyHealth[update.channel_key_id];
     else keyHealth[update.channel_key_id] = update;
@@ -212,14 +297,15 @@ export function useGroupEventStream(enabled: boolean) {
             source.addEventListener('runtime', (event) => {
                 const update = JSON.parse((event as MessageEvent<string>).data) as GroupRuntime;
                 queryClient.setQueryData(groupListQueryOptions.queryKey, (current: Group[] | undefined) =>
-                    current?.map((group) => group.id === update.group_id ? { ...group, runtime: update } : group)
+                    current?.map((group) => mergeGroupRuntime(group, update) as Group)
                 );
                 queryClient.setQueryData(['groups', 'detail', update.group_id], (current: Group | undefined) =>
-                    current && { ...current, runtime: update }
+                    mergeGroupRuntime(current, update)
                 );
             });
             source.addEventListener('key_health', (event) => {
                 const update = JSON.parse((event as MessageEvent<string>).data) as KeyHealthState;
+                if (!recordKeyHealthVersion(update)) return;
                 queryClient.setQueryData<ChannelKeyRuntime[]>(channelHealthQueryKey(update.channel_id),
                     (current) => applyKeyHealthUpdate(current, update));
                 queryClient.invalidateQueries({ queryKey: ['channels', 'stats'] });
