@@ -71,7 +71,7 @@ export function getMemberRuntimeState(member: SelectedMember, group: Pick<Group,
     return { status, cooldownUntil, reason: health?.reason, canReset };
 }
 
-// getNodeKeyPointer 计算节点内当前使用的凭据与下一次调度会选中的凭据。
+// getNodeKeyPointer 计算节点内最近实际调度的凭据与下一次调度会选中的凭据。
 // 轮询从 rr_cursor 指向的下标开始找第一个可用凭据，主备从列表头部开始找。
 export function getNodeKeyPointer(
     node: MemberNode,
@@ -80,13 +80,13 @@ export function getNodeKeyPointer(
     strategy: GroupKeyStrategy,
 ) {
     const { runtime } = group;
+    if (group.mode === 'manual' && runtime.current_model_id !== node.channel_model_id) {
+        return { currentItemId: undefined, nextItemId: undefined, cursorIndex: undefined, inactive: true };
+    }
     const currentItemId = runtime.current_item_id && node.members.some((member) => member.item_id === runtime.current_item_id)
         ? runtime.current_item_id : undefined;
-    if (group.mode === 'manual' && runtime.current_model_id !== node.channel_model_id) {
-        return { currentItemId: undefined, nextItemId: undefined, cursorIndex: undefined };
-    }
     const total = node.members.length;
-    if (!total) return { currentItemId, nextItemId: undefined, cursorIndex: undefined };
+    if (!total) return { currentItemId, nextItemId: undefined, cursorIndex: undefined, inactive: false };
     const cursorIndex = strategy === 'round_robin' ? (runtime.rr_cursor?.[node.channel_model_id] ?? 0) % total : undefined;
     const start = cursorIndex ?? 0;
     let nextItemId: number | undefined;
@@ -98,7 +98,7 @@ export function getNodeKeyPointer(
             break;
         }
     }
-    return { currentItemId, nextItemId, cursorIndex };
+    return { currentItemId, nextItemId, cursorIndex, inactive: false };
 }
 
 export function getNodeRuntimeStats(node: MemberNode, group: Group, now: number) {

@@ -193,7 +193,9 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                         <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
                             {t(keyStrategy === 'round_robin' ? 'form.roundRobin' : 'form.priority')}
                         </span>
-                        {hasRuntime && nextMember ? (
+                        {hasRuntime && pointer?.inactive ? (
+                            <span className="truncate">{t('form.manualUnselectedNode')}</span>
+                        ) : hasRuntime && nextMember ? (
                             <span className="inline-flex min-w-0 items-center gap-1">
                                 <ArrowRight className="size-3 shrink-0 text-primary" />
                                 <span className="truncate">{t('form.nextKeySummary', { name: nextMember.key_name })}</span>

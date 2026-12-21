@@ -7,23 +7,31 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
-import { useMorphingDialog } from '@/components/ui/morphing-dialog';
 import { IconButton } from '@/components/common/IconButton';
-import { useModelProbe } from './probe';
+import type { ModelProbeController } from './probe';
 import { grantKey, type ChannelFormState } from './state';
 
 function maskKey(key: string) {
     return key ? key.slice(0, Math.min(3, Math.floor(key.length / 3))) + '••••' + (key.length > 8 ? key.slice(-4) : '') : '';
 }
 
-export function FormKeys({ state, setState }: {
+export function FormKeys({ state, setState, probe }: {
     state: ChannelFormState;
     setState: Dispatch<SetStateAction<ChannelFormState>>;
+    probe: ModelProbeController;
 }) {
     const t = useTranslations('channel.form');
     const importId = useId();
-    const { isOpen } = useMorphingDialog();
-    const { probe, startBatch, stopBatch, probeMap, batchProgress, renameProbeKey, removeProbeKeys, clearBatchProgress } = useModelProbe(isOpen);
+    const {
+        enqueueKeys,
+        enqueueKeyNames,
+        stopAll,
+        probeMap,
+        queueProgress,
+        renameProbeKey,
+        removeProbeKeys,
+        clearQueueProgress,
+    } = probe;
     const [editing, setEditing] = useState<string | null>(null);
     const [draft, setDraft] = useState({ name: '', key: '' });
     const [search, setSearch] = useState('');
@@ -40,8 +48,7 @@ export function FormKeys({ state, setState }: {
     const enabledNames = state.keys.filter((key) => key.enabled && key.key.trim()).map((key) => key.name);
     const failedNames = state.keys.filter((key) => probeMap[key.name]?.status === 'failed' && key.key.trim()).map((key) => key.name);
     const importedNames = imported.filter((name) => state.keys.some((key) => key.name === name));
-    const probing = batchProgress.running || Object.values(probeMap).some((value) => value.status === 'probing');
-    const canProbe = !!state.base_url.trim() && enabledNames.length > 0 && !probing;
+    const canProbeAll = !!state.base_url.trim() && enabledNames.length > 0;
     const term = state.keys.length > 5 ? search.toLowerCase().trim() : '';
     const visibleKeys = state.keys.filter((key) => !term || key.name.toLowerCase().includes(term) || maskKey(key.key).toLowerCase().includes(term));
     const selectedNames = state.keys.filter((key) => selected.has(key.name)).map((key) => key.name);
@@ -57,8 +64,12 @@ export function FormKeys({ state, setState }: {
         const keyValue = draft.key.trim();
         const original = state.keys.find((key) => key.name === previous);
         if (!original || !name || state.keys.some((key) => key.name !== previous && key.name === name)) return;
-        if (original.key !== keyValue) removeProbeKeys([previous]);
-        if (name !== previous) renameProbeKey(previous, name);
+        const updatedKey = { ...original, name, key: keyValue };
+        if (original.key !== keyValue) {
+            removeProbeKeys([previous]);
+        } else if (name !== previous) {
+            renameProbeKey(previous, name, updatedKey);
+        }
         setState((prev) => {
             if (!prev.keys.some((key) => key.name === previous) || prev.keys.some((key) => key.name !== previous && key.name === name)) return prev;
             const grants = new Set(prev.grants);
@@ -69,7 +80,7 @@ export function FormKeys({ state, setState }: {
                     grants.add(grantKey(model, name));
                 }
             }
-            return { ...prev, keys: prev.keys.map((key) => key.name === previous ? { ...key, name, key: keyValue } : key), grants };
+            return { ...prev, keys: prev.keys.map((key) => key.name === previous ? updatedKey : key), grants };
         });
         setSelected((prev) => {
             const next = new Set(prev);
@@ -78,10 +89,9 @@ export function FormKeys({ state, setState }: {
         });
         setImported((prev) => prev.map((value) => value === previous ? name : value));
         setEditing(null);
-        // 新增或替换凭据后自动探测一次模型。
+        // 新增或替换凭据后直接加入统一探测队列，连续添加或已有批量探测时不会静默跳过。
         if (keyValue && original.key !== keyValue) {
-            const nextState = { ...state, keys: state.keys.map((item) => item === original ? { ...item, name, key: keyValue } : item) };
-            void probe(nextState, setState, name);
+            enqueueKeys([updatedKey]);
         }
     };
 
@@ -128,15 +138,14 @@ export function FormKeys({ state, setState }: {
         setImportText('');
         setSearch('');
         setImporting(false);
-        // 导入的凭据同样在添加后自动探测一次模型。
+        // 导入的凭据直接加入统一探测队列，无需等待前序任务结束。
         if (added.length && state.base_url.trim()) {
-            const nextState = { ...state, keys: [...state.keys, ...added] };
-            void startBatch(nextState, setState, added.map((key) => key.name));
+            enqueueKeys(added);
         }
     };
 
-    const batch = (names: string[]) => {
-        void startBatch(state, setState, names);
+    const enqueueByNames = (names: string[]) => {
+        enqueueKeyNames(names);
     };
 
     return (
@@ -144,12 +153,12 @@ export function FormKeys({ state, setState }: {
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
                 <span className="text-sm font-medium tabular-nums">{t('keys')} ({state.keys.length})</span>
                 <div className="flex items-center gap-1">
-                    {batchProgress.running ? (
-                        <IconButton onClick={stopBatch} className="size-8" tip={t('batchProbeStop')} aria-label={t('batchProbeStop')}>
+                    {queueProgress.running ? (
+                        <IconButton onClick={stopAll} className="size-8" tip={t('batchProbeStop')} aria-label={t('batchProbeStop')}>
                             <Square className="size-3.5 fill-current" />
                         </IconButton>
                     ) : (
-                        <IconButton disabled={!canProbe} onClick={() => batch(enabledNames)} className="size-8" tip={t('batchProbe')} aria-label={t('batchProbe')}>
+                        <IconButton disabled={!canProbeAll} onClick={() => enqueueByNames(enabledNames)} className="size-8" tip={t('batchProbe')} aria-label={t('batchProbe')}>
                             <RefreshCw className="size-4" />
                         </IconButton>
                     )}
@@ -177,20 +186,20 @@ export function FormKeys({ state, setState }: {
                     {importedNames.length > 0 && (
                         <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-1 text-xs">
                             <span className="mr-auto tabular-nums">{t('batchImported', { count: importedNames.length })}</span>
-                            <Button type="button" variant="ghost" onClick={() => batch(importedNames)} disabled={probing || !state.base_url.trim()} className="h-7 rounded-lg px-2 text-xs">{t('batchProbeNow')}</Button>
+                            <Button type="button" variant="ghost" onClick={() => enqueueByNames(importedNames)} disabled={!state.base_url.trim()} className="h-7 rounded-lg px-2 text-xs">{t('batchProbeNow')}</Button>
                             <IconButton onClick={() => setImported([])} className="size-6" tip={t('dismiss')} aria-label={t('dismiss')}><X className="size-3.5" /></IconButton>
                         </div>
                     )}
-                    {(batchProgress.running || batchProgress.failed > 0) && (
+                    {(queueProgress.running || queueProgress.failed > 0) && (
                         <div role="status" aria-live="polite" className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-1 text-xs">
-                            <Progress value={batchProgress.total ? (batchProgress.completed / batchProgress.total) * 100 : 0} aria-label={t('batchProbe')} className="h-1 w-12 shrink-0" />
-                            <span className="mr-auto tabular-nums text-muted-foreground">{t('batchProbeProgress', { completed: batchProgress.completed, total: batchProgress.total, succeeded: batchProgress.succeeded, failed: batchProgress.failed })}</span>
-                            {batchProgress.running ? (
-                                <Button type="button" variant="ghost" onClick={stopBatch} className="h-7 rounded-lg px-2 text-xs">{t('batchProbeStop')}</Button>
+                            <Progress value={queueProgress.total ? (queueProgress.completed / queueProgress.total) * 100 : 0} aria-label={t('batchProbe')} className="h-1 w-12 shrink-0" />
+                            <span className="mr-auto tabular-nums text-muted-foreground">{t('batchProbeProgress', { completed: queueProgress.completed, total: queueProgress.total, succeeded: queueProgress.succeeded, failed: queueProgress.failed })}</span>
+                            {queueProgress.running ? (
+                                <Button type="button" variant="ghost" onClick={stopAll} className="h-7 rounded-lg px-2 text-xs">{t('batchProbeStop')}</Button>
                             ) : (
                                 <>
-                                    <Button type="button" variant="ghost" disabled={probing || !failedNames.length || !state.base_url.trim()} onClick={() => batch(failedNames)} className="h-7 rounded-lg px-2 text-xs">{t('batchProbeRetry', { count: failedNames.length })}</Button>
-                                    <IconButton onClick={clearBatchProgress} className="size-6" tip={t('dismiss')} aria-label={t('dismiss')}><X className="size-3.5" /></IconButton>
+                                    <Button type="button" variant="ghost" disabled={!failedNames.length || !state.base_url.trim()} onClick={() => enqueueByNames(failedNames)} className="h-7 rounded-lg px-2 text-xs">{t('batchProbeRetry', { count: failedNames.length })}</Button>
+                                    <IconButton onClick={clearQueueProgress} className="size-6" tip={t('dismiss')} aria-label={t('dismiss')}><X className="size-3.5" /></IconButton>
                                 </>
                             )}
                         </div>
@@ -226,8 +235,21 @@ export function FormKeys({ state, setState }: {
                         {visibleKeys.map((channelKey) => {
                             const record = probeMap[channelKey.name];
                             const count = grantCounts.get(channelKey.name) ?? 0;
+                            const queued = record?.status === 'queued';
+                            const keyProbing = record?.status === 'probing';
+                            const cancelled = record?.status === 'cancelled';
                             const failed = record?.status === 'failed';
-                            const successful = record?.status === 'ok' || count > 0;
+                            const successful = record?.status === 'ok' || (!queued && !keyProbing && !cancelled && !failed && count > 0);
+                            const statusLabel = keyProbing ? t('keyProbeProbing')
+                                : queued ? t('keyProbeQueued')
+                                    : failed ? t('keyProbeFailed')
+                                        : cancelled ? t('keyProbeCancelled')
+                                            : successful ? t('keyProbeReady') : t('keyProbeIdle');
+                            const statusDot = keyProbing ? 'bg-primary animate-pulse'
+                                : queued ? 'bg-sky-500 animate-pulse'
+                                    : failed ? 'bg-destructive'
+                                        : cancelled ? 'bg-amber-500/80'
+                                            : successful ? 'bg-emerald-500' : 'bg-muted-foreground/35';
                             const invalidName = !draft.name.trim() || state.keys.some((key) => key.name !== channelKey.name && key.name === draft.name.trim());
                             return editing === channelKey.name ? (
                                 <div key={channelKey.name} className="flex flex-wrap items-center gap-2 rounded-xl border border-border p-2">
@@ -245,9 +267,9 @@ export function FormKeys({ state, setState }: {
                                     })} />
                                     <Tooltip>
                                         <TooltipTrigger asChild>
-                                            <span tabIndex={0} aria-label={failed ? t('keyProbeFailed') : successful ? t('keyProbeReady') : t('keyProbeIdle')} className={'size-1.5 shrink-0 rounded-full ' + (failed ? 'bg-destructive' : successful ? 'bg-emerald-500' : 'bg-muted-foreground/35')} />
+                                            <span tabIndex={0} aria-label={statusLabel} className={'size-1.5 shrink-0 rounded-full ' + statusDot} />
                                         </TooltipTrigger>
-                                        <TooltipContent className="max-w-72 break-words">{failed ? record.error : t(successful ? 'keyProbeReady' : 'keyProbeIdle')}</TooltipContent>
+                                        <TooltipContent className="max-w-72 break-words">{failed ? record.error : statusLabel}</TooltipContent>
                                     </Tooltip>
                                     <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
                                         <span className="truncate text-xs font-medium sm:w-24 sm:shrink-0" title={channelKey.name}>{channelKey.name}</span>
@@ -255,8 +277,8 @@ export function FormKeys({ state, setState }: {
                                     </div>
                                     <span className="text-xs tabular-nums text-muted-foreground" title={t('keyGrantCount', { count })}>{count}</span>
                                     <Switch checked={channelKey.enabled} onCheckedChange={(checked) => setEnabled([channelKey.name], checked)} aria-label={t('keyToggle', { name: channelKey.name })} />
-                                    <IconButton onClick={() => void probe(state, setState, channelKey.name)} disabled={probing || !channelKey.key.trim() || !state.base_url.trim()} className="size-7 shrink-0" tip={t('modelRefresh')} aria-label={t('modelRefresh')}>
-                                        <RefreshCw className={'size-3.5 ' + (record?.status === 'probing' ? 'animate-spin' : '')} />
+                                    <IconButton onClick={() => enqueueKeys([channelKey])} disabled={queued || keyProbing || !channelKey.key.trim() || !state.base_url.trim()} className="size-7 shrink-0" tip={queued ? t('keyProbeQueued') : t('modelRefresh')} aria-label={t('modelRefresh')}>
+                                        <RefreshCw className={'size-3.5 ' + (keyProbing ? 'animate-spin' : '')} />
                                     </IconButton>
                                     <IconButton onClick={() => { setDraft({ name: channelKey.name, key: channelKey.key }); setEditing(channelKey.name); }} className="size-7 shrink-0" tip={t('edit')} aria-label={t('edit')}><Pencil className="size-3.5" /></IconButton>
                                     <IconButton onClick={() => remove([channelKey.name])} className="size-7 shrink-0 hover:text-destructive" tip={t('delete')} aria-label={t('delete')}><Trash2 className="size-3.5" /></IconButton>

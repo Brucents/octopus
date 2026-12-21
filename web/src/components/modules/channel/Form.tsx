@@ -20,6 +20,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { FormGrants } from './FormGrants';
 import { FormKeys } from './FormKeys';
+import { useModelProbe } from './probe';
 import { IconButton } from '@/components/common/IconButton';
 import { useSettingStore } from '@/stores/setting';
 import {
@@ -76,13 +77,14 @@ function ChannelFormFields({ channel, onBack, onReload }: {
 }) {
     const t = useTranslations('channel.form');
     const locale = useSettingStore((state) => state.locale);
-    const { setIsOpen } = useMorphingDialog();
+    const { isOpen, setIsOpen } = useMorphingDialog();
     const createChannel = useCreateChannel();
     const updateChannel = useUpdateChannel();
     const [state, setState] = useState<ChannelFormState>(channel ? fromChannel(channel) : emptyFormState);
     const [step, setStep] = useState<StepID>(channel ? 'connection' : 'preset');
     const [hasRevisionConflict, setHasRevisionConflict] = useState(false);
     const [isReloading, setIsReloading] = useState(false);
+    const probe = useModelProbe(isOpen, state, setState);
     const isPending = createChannel.isPending || updateChannel.isPending || isReloading;
     // 新建与编辑弹窗可同时存在, 控件 id 需按渠道隔离。
     const idPrefix = channel ? `channel-${channel.id}` : 'new-channel';
@@ -142,6 +144,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
         try {
             const latest = await onReload();
             if (latest) {
+                probe.resetAll();
                 setState(fromChannel(latest));
                 setHasRevisionConflict(false);
             }
@@ -153,9 +156,10 @@ function ChannelFormFields({ channel, onBack, onReload }: {
     };
 
     // 新建与编辑都一趟完成且都提交整份配置: 授权按名称引用, 与凭据和模型在同一次请求里原子生效。
+    // 探测队列尚未结束时阻止静默提交部分结果，需等待完成或手动停止探测。
     const submit = (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        if (!canSubmit) return;
+        if (!canSubmit || probe.isProbing) return;
         const detail = toChannelDetail(state, channel?.id ?? 0);
         if (channel) {
             updateChannel.mutate(detail, {
@@ -322,7 +326,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                         </div>
                     )}
 
-                    {step === 'keys' && <FormKeys state={state} setState={setState} />}
+                    {step === 'keys' && <FormKeys state={state} setState={setState} probe={probe} />}
                     {step === 'grants' && <FormGrants state={state} setState={setState} />}
 
                     {step === 'advanced' && (
@@ -421,7 +425,27 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                     </div>
                 )}
 
-                <div className="shrink-0 flex justify-end gap-2 pt-4">
+                <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 pt-4">
+                    {probe.isProbing && (
+                        <div role="status" aria-live="polite" className="mr-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                            <RefreshCw className="size-3.5 shrink-0 animate-spin text-primary" />
+                            <span className="truncate tabular-nums">
+                                {t('probeInProgressHint', {
+                                    completed: probe.queueProgress.completed,
+                                    total: probe.queueProgress.total,
+                                })}
+                            </span>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={probe.stopAll}
+                                className="h-7 shrink-0 rounded-lg px-2 text-xs"
+                            >
+                                {t('batchProbeStop')}
+                            </Button>
+                        </div>
+                    )}
                     <Button
                         type="button"
                         variant="secondary"
@@ -430,7 +454,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                     >
                         {t('cancel')}
                     </Button>
-                    <Button type="submit" disabled={isPending || !canSubmit} className="rounded-xl h-9 px-4">
+                    <Button type="submit" disabled={isPending || !canSubmit || probe.isProbing} className="rounded-xl h-9 px-4">
                         {channel ? t('save') : t('submit')}
                     </Button>
                 </div>

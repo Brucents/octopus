@@ -32,19 +32,21 @@ interface APIKeyStatsResponseFormatted {
 }
 
 /**
- * API Key 登录 Hook（仅校验 key 是否有效）
+ * API Key 登录 Hook（先校验凭据有效，成功后才提交认证状态，失败时保留登录表单错误提示）
  */
 export function useAPIKeyLogin() {
-    const { setAPIKeyAuth, logout } = useAuthStore();
+    const setAPIKeyAuth = useAuthStore((state) => state.setAPIKeyAuth);
 
     return useMutation({
         mutationFn: async (apiKey: string) => {
-            setAPIKeyAuth(apiKey);
-            await apiRequest<null>('/api/v1/apikey/login', { dispatchUnauthorized: false });
+            await apiRequest<null>('/api/v1/apikey/login', {
+                apiKey,
+                dispatchUnauthorized: false,
+            });
             return apiKey;
         },
-        onError: () => {
-            logout();
+        onSuccess: (apiKey) => {
+            setAPIKeyAuth(apiKey);
         },
     });
 }

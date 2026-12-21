@@ -187,7 +187,7 @@ function LogDetail({ log, now, errorRounds }: { log: RelayLogOverview; now: numb
     const responseCommitted = log.status === 'committed';
     const requestActive = log.status === 'running' || responseCommitted;
     const showRounds = log.status === 'running' || (requestFailed && rounds.length > 0);
-    const isWaitingForSelection = log.status === 'running' && !log.sending && activeGroup?.mode === 'manual' && activeGroup.runtime.current_item_id === 0; // isWaitingForSelection 表示手动模式请求正等待选择渠道。
+    const isWaitingForSelection = log.status === 'running' && !log.sending && activeGroup?.mode === 'manual' && activeGroup.runtime.current_model_id === 0; // isWaitingForSelection 表示手动模式请求正等待选择渠道节点。
 
     // 让弹窗先完成展开动画, 避免详情请求及其状态更新占用动画起步帧。
     useEffect(() => {

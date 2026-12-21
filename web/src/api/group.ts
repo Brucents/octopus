@@ -58,7 +58,8 @@ interface GroupGrantMatches {
 }
 
 // GroupRuntime 是分组的实时路由状态。
-// current_item_id 两种模式共用：手动模式下即人工指定的成员，故障转移模式下由 Relay 的路由决定。
+// current_model_id 表示当前选中的渠道模型节点（手动模式下即人工锁定节点）；
+// current_item_id 表示最近一次实际调度的成员，尚未发生调度时为 0。
 export interface GroupRuntime {
     group_id: number;
     current_item_id: number;
@@ -82,7 +83,7 @@ export interface Group {
     key_strategy: GroupKeyStrategy;
     relay_config: GroupRelayConfig;
     items: GroupItem[]; // 恒为数组，后端读取侧承诺不为 null。
-    runtime: GroupRuntime; // 随分组一并返回；当前成员一律读 runtime.current_item_id。
+    runtime: GroupRuntime; // 随分组一并返回；当前选中节点读 runtime.current_model_id，最近实际调度成员读 runtime.current_item_id。
 }
 
 // GroupItemInput 是提交的成员，按渠道授权主键引用；提交顺序即优先级顺序。

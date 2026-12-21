@@ -57,9 +57,20 @@ func RouteStateOf(group model.Group) RouteState {
 	routeMu.Unlock()
 	state.retainMembers(group.Items)
 	state.KeyHealth = groupKeyHealth(group.Items, time.Now().UnixMilli())
+	return normalizeRouteSnapshot(group, state)
+}
+
+// normalizeRouteSnapshot 对手动模式快照区分“已选中节点（CurrentModelID）”与“实际调度凭据（CurrentItemID）”：
+// 1. CurrentModelID 始终反映人工锁定的渠道模型节点；
+// 2. CurrentItemID 保留该节点下最近一次实际调度的成员，尚未调度或已切换节点时为 0，不再被 active_item_id 覆盖；
+// 3. 手动模式不暴露故障转移的探测、亲和与节点熔断状态。
+func normalizeRouteSnapshot(group model.Group, state RouteState) RouteState {
 	if group.Mode == model.GroupModeManual {
-		state.CurrentItemID = group.ActiveItemID
-		state.CurrentModelID = itemOf(group, group.ActiveItemID).ChannelModelID
+		activeModelID := itemOf(group, group.ActiveItemID).ChannelModelID
+		state.CurrentModelID = activeModelID
+		if activeModelID == 0 || itemOf(group, state.CurrentItemID).ChannelModelID != activeModelID {
+			state.CurrentItemID = 0
+		}
 		state.ProbeItemID, state.ProbeModelID, state.AffinityUntil = 0, 0, 0
 		state.NodeCooldowns = make(map[int]int64)
 	}
@@ -81,6 +92,15 @@ func SyncRouteMembers(group model.Group) {
 		route.configVersion = group.ConfigVersion
 	}
 	route.retainMembers(group.Items)
+	if group.Mode == model.GroupModeManual {
+		activeModelID := itemOf(group, group.ActiveItemID).ChannelModelID
+		if route.CurrentModelID != activeModelID {
+			route.CurrentModelID = activeModelID
+			route.CurrentItemID = 0
+		} else if activeModelID == 0 || itemOf(group, route.CurrentItemID).ChannelModelID != activeModelID {
+			route.CurrentItemID = 0
+		}
+	}
 	route.KeyHealth = groupKeyHealth(group.Items, time.Now().UnixMilli())
 }
 
@@ -142,7 +162,7 @@ func pickGroupItem(group model.Group, triedItems, brokenItems, excludeNodes map[
 			item := pickNodeKey(route, node, group.KeyStrategy, triedItems, brokenItems, now)
 			if item.ID != 0 {
 				route.CurrentModelID, route.CurrentItemID = node.id, item.ID
-				publishRouteLocked(route)
+				publishRouteLocked(group, route)
 			}
 			return item
 		}
@@ -162,7 +182,7 @@ func pickGroupItem(group model.Group, triedItems, brokenItems, excludeNodes map[
 			}
 			if item := pickNodeKey(route, node, group.KeyStrategy, triedItems, brokenItems, now); item.ID != 0 {
 				route.CurrentItemID = item.ID
-				publishRouteLocked(route)
+				publishRouteLocked(group, route)
 				return item
 			}
 		}
@@ -185,7 +205,7 @@ func pickGroupItem(group model.Group, triedItems, brokenItems, excludeNodes map[
 		} else {
 			route.CurrentModelID, route.CurrentItemID = node.id, item.ID
 		}
-		publishRouteLocked(route)
+		publishRouteLocked(group, route)
 		return item
 	}
 	return model.GroupItem{}
@@ -248,7 +268,7 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 					route.CurrentModelID, route.CurrentItemID = node.id, item.ID
 				}
 				attempt := BeginKeyAttempt(grant.ChannelKey.ID, grant.ChannelModel.ChannelID)
-				publishRouteLocked(route)
+				publishRouteLocked(group, route)
 				return routeSelection{
 					item:    item,
 					grant:   grant,
@@ -383,7 +403,7 @@ func recordRouteFailureForAttempt(group model.Group, itemID int, attempt KeyAtte
 			route.ProbeModelID, route.ProbeItemID = 0, 0
 		}
 		route.KeyHealth = groupKeyHealth(latest.Items, now)
-		publishRouteLocked(route)
+		publishRouteLocked(latest, route)
 		return true
 	}
 
@@ -393,7 +413,7 @@ func recordRouteFailureForAttempt(group model.Group, itemID int, attempt KeyAtte
 			route.ProbeModelID, route.ProbeItemID = 0, 0
 		}
 		route.KeyHealth = groupKeyHealth(latest.Items, now)
-		publishRouteLocked(route)
+		publishRouteLocked(latest, route)
 		return failures >= latest.RelayConfig.MemberMaxAttempts || probe
 	}
 
@@ -434,7 +454,7 @@ func recordRouteFailureForAttempt(group model.Group, itemID int, attempt KeyAtte
 		route.ProbeModelID, route.ProbeItemID = 0, 0
 	}
 	route.KeyHealth = groupKeyHealth(latest.Items, now)
-	publishRouteLocked(route)
+	publishRouteLocked(latest, route)
 	return exhausted
 }
 
@@ -468,7 +488,7 @@ func recordRouteSuccessForAttempt(group model.Group, itemID int, attempt KeyAtte
 			route.ProbeModelID, route.ProbeItemID = 0, 0
 		}
 		route.KeyHealth = groupKeyHealth(latest.Items, now)
-		publishRouteLocked(route)
+		publishRouteLocked(latest, route)
 		return
 	}
 	route.nodeConsecutiveFail[item.ChannelModelID] = 0
@@ -488,16 +508,17 @@ func recordRouteSuccessForAttempt(group model.Group, itemID int, attempt KeyAtte
 		}
 	}
 	route.KeyHealth = groupKeyHealth(latest.Items, now)
-	publishRouteLocked(route)
+	publishRouteLocked(latest, route)
 }
 
 // releaseRouteProbe 归还被客户端取消或人工中止的探测占用。
 func releaseRouteProbe(group model.Group, itemID int) {
+	latest := resolveLatestGroup(group)
 	routeMu.Lock()
 	defer routeMu.Unlock()
-	if route := routes[group.ID]; route != nil && route.ProbeItemID == itemID {
+	if route := routes[latest.ID]; route != nil && route.ProbeItemID == itemID {
 		route.ProbeModelID, route.ProbeItemID = 0, 0
-		publishRouteLocked(route)
+		publishRouteLocked(latest, route)
 	}
 }
 
@@ -626,8 +647,8 @@ func cloneRouteState(route RouteState) RouteState {
 	return route
 }
 
-func publishRouteLocked(route *RouteState) {
-	message := cloneRouteState(*route)
+func publishRouteLocked(group model.Group, route *RouteState) {
+	message := normalizeRouteSnapshot(group, cloneRouteState(*route))
 	for stream := range routeStreams {
 		select {
 		case stream <- message:

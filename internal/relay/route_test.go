@@ -336,7 +336,7 @@ func TestManualModeStaysInSelectedNode(t *testing.T) {
 		t.Fatalf("manual mode left selected node: %+v", got)
 	}
 	state := RouteStateOf(group)
-	if state.CurrentItemID != 1 || state.CurrentModelID != 10 || state.Cooldowns == nil || state.NodeCooldowns == nil || state.KeyHealth == nil {
+	if state.CurrentItemID != 2 || state.CurrentModelID != 10 || state.Cooldowns == nil || state.NodeCooldowns == nil || state.KeyHealth == nil {
 		t.Fatalf("manual runtime incomplete: %+v", state)
 	}
 }
@@ -359,8 +359,8 @@ func TestManualNodeAttemptBudgetAndRuntime(t *testing.T) {
 	if got := pickGroupItem(group, items, nil, nodes); got.ID != 0 {
 		t.Fatalf("manual request exceeded node budget: %+v", got)
 	}
-	if state := RouteStateOf(group); state.NodeCooldowns == nil || len(state.NodeCooldowns) != 0 || state.CurrentModelID != 10 || state.CurrentItemID != group.ActiveItemID {
-		t.Fatalf("manual runtime exposed node circuit: %+v", state)
+	if state := RouteStateOf(group); state.NodeCooldowns == nil || len(state.NodeCooldowns) != 0 || state.CurrentModelID != 10 || state.CurrentItemID != 2 {
+		t.Fatalf("manual runtime exposed node circuit or wrong dispatched item: %+v", state)
 	}
 	routeMu.Lock()
 	defer routeMu.Unlock()
@@ -385,6 +385,67 @@ func TestManualSnapshotHidesPreviousNodeCooldowns(t *testing.T) {
 	group.Mode = model.GroupModeFailover
 	if len(RouteStateOf(group).NodeCooldowns) != 1 {
 		t.Fatal("reading manual snapshot mutated stored failover cooldowns")
+	}
+}
+
+func TestManualRoundRobinSnapshotMatchesSSEAndDistinguishesNodeFromDispatchedKey(t *testing.T) {
+	resetRelayRuntime(t)
+	group := routeTestGroup(3)
+	backup := appendBackupNode(&group)
+	group.Mode = model.GroupModeManual
+	group.KeyStrategy = model.GroupKeyStrategyRoundRobin
+	group.ActiveItemID = 1
+
+	// 尚未发生实际调度时：仅展示已选中的节点（CurrentModelID=10），省略当前凭据（CurrentItemID=0）。
+	initial := RouteStateOf(group)
+	if initial.CurrentModelID != 10 || initial.CurrentItemID != 0 {
+		t.Fatalf("initial manual snapshot = %+v, want CurrentModelID=10 CurrentItemID=0", initial)
+	}
+
+	stream := OpenRouteStream()
+	defer CloseRouteStream(stream)
+
+	first := pickGroupItem(group, nil, nil, nil)
+	if first.ID != 1 {
+		t.Fatalf("first round-robin pick = %+v, want item 1", first)
+	}
+	sseFirst := <-stream
+	snapFirst := RouteStateOf(group)
+	if sseFirst.CurrentModelID != 10 || sseFirst.CurrentItemID != 1 || sseFirst.RRCursor[10] != 1 {
+		t.Fatalf("first SSE state = %+v", sseFirst)
+	}
+	if snapFirst.CurrentModelID != sseFirst.CurrentModelID || snapFirst.CurrentItemID != sseFirst.CurrentItemID || snapFirst.RRCursor[10] != sseFirst.RRCursor[10] {
+		t.Fatalf("first snapshot %+v != SSE %+v", snapFirst, sseFirst)
+	}
+
+	// 第二次轮询调度到 item 2：快照与 SSE 必须一致展示实际调度的 item 2，绝不回退为 active_item_id=1。
+	second := pickGroupItem(group, nil, nil, nil)
+	if second.ID != 2 {
+		t.Fatalf("second round-robin pick = %+v, want item 2", second)
+	}
+	sseSecond := <-stream
+	snapSecond := RouteStateOf(group)
+	if sseSecond.CurrentModelID != 10 || sseSecond.CurrentItemID != 2 || sseSecond.RRCursor[10] != 2 {
+		t.Fatalf("second SSE state = %+v", sseSecond)
+	}
+	if snapSecond.CurrentModelID != sseSecond.CurrentModelID || snapSecond.CurrentItemID != sseSecond.CurrentItemID || snapSecond.RRCursor[10] != sseSecond.RRCursor[10] {
+		t.Fatalf("second snapshot %+v != SSE %+v", snapSecond, sseSecond)
+	}
+
+	// 人工切换到节点 20 后，CurrentModelID 更新为 20，旧节点的 CurrentItemID 清零。
+	group.ActiveItemID = backup.ID
+	SyncRouteMembers(group)
+	switched := RouteStateOf(group)
+	if switched.CurrentModelID != 20 || switched.CurrentItemID != 0 {
+		t.Fatalf("switched manual snapshot = %+v, want CurrentModelID=20 CurrentItemID=0", switched)
+	}
+
+	// 取消手动选择后，两者均归零。
+	group.ActiveItemID = 0
+	SyncRouteMembers(group)
+	cleared := RouteStateOf(group)
+	if cleared.CurrentModelID != 0 || cleared.CurrentItemID != 0 {
+		t.Fatalf("cleared manual snapshot = %+v, want both 0", cleared)
 	}
 }
 
