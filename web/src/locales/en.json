@@ -4,15 +4,30 @@
         "usernamePlaceholder": "Enter your username",
         "password": "Password",
         "passwordPlaceholder": "Enter your password",
-        "trustDevice": "Trust this device",
+        "trustDevice": "保持登录 30 天",
+        "trustDeviceHelp": "不勾选时登录状态保留 24 小时",
         "apikey": "API Key",
         "apikeyPlaceholder": "Enter your API Key (sk-octopus-...)",
+        "apikeyHelp": "Use an API Key created in the console. The key is stored in this browser.",
+        "passwordShow": "Show password",
+        "passwordHide": "Hide password",
+        "apikeyShow": "Show API Key",
+        "apikeyHide": "Hide API Key",
+        "capsLock": "Caps Lock is on",
         "mode": {
             "user": "Account",
             "apikey": "API Key"
         },
         "error": {
-            "generic": "Login failed, please check your credentials"
+            "generic": "Login failed, please check your credentials",
+            "invalidCredentials": "Incorrect username or password",
+            "required": "Enter your username and password",
+            "apikeyRequired": "Enter your API Key",
+            "apikeyInvalid": "Invalid API Key, please check and try again",
+            "apikeyExpired": "This API Key has expired",
+            "apikeyDisabled": "This API Key has been disabled",
+            "apikeyMaxCost": "This API Key has reached its cost limit",
+            "network": "Network error. Check your connection and try again"
         },
         "button": {
             "loading": "Logging in...",

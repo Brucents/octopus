@@ -4,15 +4,30 @@
         "usernamePlaceholder": "請輸入使用者名稱",
         "password": "密碼",
         "passwordPlaceholder": "請輸入密碼",
-        "trustDevice": "信任此裝置",
+        "trustDevice": "保持登入 30 天",
+        "trustDeviceHelp": "不勾選時登入狀態保留 24 小時",
         "apikey": "API 金鑰",
         "apikeyPlaceholder": "請輸入 API 金鑰 (sk-octopus-...)",
+        "apikeyHelp": "請輸入控制台中建立的 API 金鑰，金鑰會儲存在目前瀏覽器中。",
+        "passwordShow": "顯示密碼",
+        "passwordHide": "隱藏密碼",
+        "apikeyShow": "顯示 API 金鑰",
+        "apikeyHide": "隱藏 API 金鑰",
+        "capsLock": "大寫鎖定已開啟",
         "mode": {
             "user": "帳戶登入",
             "apikey": "金鑰登入"
         },
         "error": {
-            "generic": "登入失敗，請檢查登入憑證"
+            "generic": "登入失敗，請檢查登入憑證",
+            "invalidCredentials": "使用者名稱或密碼錯誤",
+            "required": "請輸入使用者名稱和密碼",
+            "apikeyRequired": "請輸入 API 金鑰",
+            "apikeyInvalid": "API 金鑰無效，請檢查後重試",
+            "apikeyExpired": "API 金鑰已過期",
+            "apikeyDisabled": "API 金鑰已被停用",
+            "apikeyMaxCost": "API 金鑰已達到費用上限",
+            "network": "網路連線失敗，請檢查網路後重試"
         },
         "button": {
             "loading": "登入中...",
