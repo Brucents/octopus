@@ -392,8 +392,8 @@
             "failover": "故障轉移",
             "members": "成員",
             "relay": "路由策略",
-            "retryCount": "單節點嘗試上限",
-            "retryCountHint": "單次請求在同一渠道模型節點內的總嘗試次數，包含首次請求及池內換 Key 重試。",
+            "retryCount": "單節點每輪嘗試上限",
+            "retryCountHint": "每輪調度在同一渠道模型節點內允許的最大嘗試次數，包含首次請求及池內換 Key 重試。所有候選耗盡後等待下一輪。",
             "retryInterval": "重試間隔（秒）",
             "retryIntervalHint": "同一成員相鄰兩次嘗試的等待時間",
             "nonStreamTimeout": "非串流逾時（秒）",
@@ -438,8 +438,8 @@
             "requestBackoff": "請求與憑證退避",
             "keyCooldown": "單憑證冷卻時長（秒）",
             "keyCooldownHint": "憑證限流、餘額不足或模型授權異常時的預設退避時間。",
-            "manualSummary": "手動鎖定節點，池內按{strategy}調度，每節點最多嘗試 {attempts} 次，異常憑證預設冷卻 {keyCooldown} 秒。",
-            "failoverSummary": "按節點順序切換，池內按{strategy}調度；每節點最多嘗試 {attempts} 次，耗盡後熔斷 {cooldown} 秒，異常憑證預設冷卻 {keyCooldown} 秒。"
+            "manualSummary": "手動鎖定節點，池內按{strategy}調度，單節點每輪最多嘗試 {attempts} 次，異常憑證預設冷卻 {keyCooldown} 秒。",
+            "failoverSummary": "按節點順序切換，池內按{strategy}調度；單節點每輪最多嘗試 {attempts} 次，耗盡後熔斷 {cooldown} 秒，異常憑證預設冷卻 {keyCooldown} 秒。"
         },
         "pool": {
             "healthSummary": "憑證健康：可用 {available}/{total}",

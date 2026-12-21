@@ -10,6 +10,7 @@ import (
 
 	"github.com/bestruirui/octopus/internal/model"
 	"github.com/bestruirui/octopus/internal/op"
+	"github.com/bestruirui/octopus/internal/relay"
 	"github.com/bestruirui/octopus/internal/server/middleware"
 	"github.com/bestruirui/octopus/internal/server/resp"
 	"github.com/bestruirui/octopus/internal/server/router"
@@ -147,6 +148,7 @@ func importDB(c *gin.Context) {
 		}
 	}
 
+	previousKeys := op.ChannelKeysAll()
 	result, err := op.DBImportIncremental(c.Request.Context(), &dump)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -155,6 +157,21 @@ func importDB(c *gin.Context) {
 		}
 		resp.Error(c, status, err.Error())
 		return
+	}
+
+	// 备份导入替换或删除凭据后，清理并推进其运行时健康版本，避免新凭据继承旧状态或被旧请求污染。
+	currentKeys := make(map[int]string)
+	for _, key := range op.ChannelKeysAll() {
+		currentKeys[key.ID] = key.Key
+	}
+	resetByChannel := make(map[int][]int)
+	for _, key := range previousKeys {
+		if current, exists := currentKeys[key.ID]; !exists || current != key.Key {
+			resetByChannel[key.ChannelID] = append(resetByChannel[key.ChannelID], key.ID)
+		}
+	}
+	for channelID, ids := range resetByChannel {
+		relay.ClearChannelKeyHealth(channelID, ids...)
 	}
 
 	publishGroupEvent(groupEvent{Name: "sources", Data: true})

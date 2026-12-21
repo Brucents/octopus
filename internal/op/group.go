@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bestruirui/octopus/internal/db"
 	"github.com/bestruirui/octopus/internal/model"
@@ -17,9 +18,14 @@ import (
 var (
 	// 渠道和分组共享成员表，串行处理配置写入及提交后的缓存发布，避免相互覆盖。
 	groupWriteMu   sync.Mutex
+	groupConfigSeq atomic.Uint64                     // 单调递增的分组配置版本，标识最新内存快照。
 	groupCache     = cache.New[int, model.Group](16) // 按主键保存完整分组配置。
 	groupNameIndex = cache.New[string, int](16)      // 客户端模型名对应的分组主键。
 )
+
+func nextGroupConfigVersion() uint64 {
+	return groupConfigSeq.Add(1)
+}
 
 // GroupList 返回缓存中的全部分组, 成员已补齐界面展示所需的名称与可用性, 按名称定序。
 // 不含实时路由状态: 路由状态由 Relay 持有, 而 Relay 依赖本包, 故由处理器在返回前补齐。
@@ -106,6 +112,7 @@ func GroupCreate(req *model.GroupCreateRequest, ctx context.Context) (*model.Gro
 	if err != nil {
 		return nil, err
 	}
+	group.ConfigVersion = nextGroupConfigVersion()
 	groupCache.Set(group.ID, group)
 	groupNameIndex.Set(group.Name, group.ID)
 	snapshot := groupSnapshot(group)
@@ -218,6 +225,7 @@ func GroupUpdate(id int, req *model.GroupUpdateRequest, ctx context.Context) (*m
 	if err != nil {
 		return nil, err
 	}
+	group.ConfigVersion = nextGroupConfigVersion()
 	groupCache.Set(group.ID, group)
 	groupNameIndex.Set(group.Name, group.ID)
 	if oldGroup.Name != group.Name {
@@ -330,8 +338,10 @@ func groupRefreshCache(ctx context.Context) error {
 	// 渠道更新也会刷新分组，先覆盖仍存在的配置，避免转发期间出现短暂的空索引。
 	oldGroups := groupCache.GetAll()
 	oldNames := groupNameIndex.GetAll()
+	version := nextGroupConfigVersion()
 	for _, group := range groups {
 		sortGroupItems(group.Items)
+		group.ConfigVersion = version
 		groupCache.Set(group.ID, group)
 		groupNameIndex.Set(group.Name, group.ID)
 		delete(oldGroups, group.ID)

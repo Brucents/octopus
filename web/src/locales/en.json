@@ -392,8 +392,8 @@
             "failover": "Failover",
             "members": "Members",
             "relay": "Routing",
-            "retryCount": "Attempts per node",
-            "retryCountHint": "Total attempts per request within one channel/model node, including the initial request and retries with other pool credentials.",
+            "retryCount": "Attempts per node per round",
+            "retryCountHint": "Maximum attempts per scheduling round within one channel/model node, including the initial request and retries with other pool credentials. Waits for the next round once all candidates are exhausted.",
             "retryInterval": "Retry Interval (s)",
             "retryIntervalHint": "Wait time between attempts on the same member",
             "nonStreamTimeout": "Non-stream Timeout (s)",
@@ -438,8 +438,8 @@
             "requestBackoff": "Request and credential backoff",
             "keyCooldown": "Credential cooldown (seconds)",
             "keyCooldownHint": "Default backoff for rate limits, insufficient balance or model authorization errors.",
-            "manualSummary": "Lock a node manually and use {strategy} within its pool, with up to {attempts} attempts per node and a default credential cooldown of {keyCooldown}s.",
-            "failoverSummary": "Switch nodes in order with {strategy} within each pool: up to {attempts} attempts per node, then a {cooldown}s circuit break; default credential cooldown is {keyCooldown}s."
+            "manualSummary": "Lock a node manually and use {strategy} within its pool, with up to {attempts} attempts per round per node and a default credential cooldown of {keyCooldown}s.",
+            "failoverSummary": "Switch nodes in order with {strategy} within each pool: up to {attempts} attempts per round per node, then a {cooldown}s circuit break; default credential cooldown is {keyCooldown}s."
         },
         "pool": {
             "healthSummary": "Credential health: {available}/{total} available",

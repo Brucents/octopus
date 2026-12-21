@@ -18,8 +18,8 @@ const (
 
 // 分组 Relay 的持久化配置，数据库中以 JSON 存储。
 type GroupRelayConfig struct {
-	MemberMaxAttempts                     int `json:"member_max_attempts" binding:"omitempty,min=1"`                        // 单次请求在同一渠道模型节点内的总尝试次数。
-	MemberRetryIntervalSeconds            int `json:"member_retry_interval_seconds" binding:"omitempty,min=1"`              // 同一成员相邻两次尝试之间的等待秒数。
+	MemberMaxAttempts                     int `json:"member_max_attempts" binding:"omitempty,min=1"`                        // 每轮调度在同一渠道模型节点内允许的最大尝试次数，包含首次请求及池内换 Key 重试。
+	MemberRetryIntervalSeconds            int `json:"member_retry_interval_seconds" binding:"omitempty,min=1"`              // 同一成员相邻两次尝试之间，或一轮全部候选耗尽后的等待秒数。
 	MemberNonStreamResponseTimeoutSeconds int `json:"member_non_stream_response_timeout_seconds" binding:"omitempty,min=1"` // 单个成员返回完整非流式响应的超时秒数。
 	MemberStreamFirstEventTimeoutSeconds  int `json:"member_stream_first_event_timeout_seconds" binding:"omitempty,min=1"`  // 单个成员返回首个有效流事件的超时秒数。
 	MemberCooldownSeconds                 int `json:"member_cooldown_seconds" binding:"omitempty,min=1"`                    // 渠道模型节点熔断后的冷却秒数。
@@ -90,6 +90,7 @@ type Group struct {
 	ActiveItemID     int              `json:"active_item_id" gorm:"not null;default:0"`                    // 手动模式指定的成员, 故障转移模式忽略该值, 0 表示未指定; 写入侧字段, 读取一律用响应中的 runtime.current_item_id, 出 JSON 仅为让备份转储带上它。
 	RelayConfig      GroupRelayConfig `json:"relay_config" gorm:"serializer:json"`                         // 该分组的 Relay 路由配置。
 	Items            []GroupItem      `json:"items" gorm:"foreignKey:GroupID;constraint:OnDelete:CASCADE"` // 该分组可手动选择或故障转移的分组项; 读取时恒为数组, 空集合也给出以免各消费方各自兜底。
+	ConfigVersion    uint64           `json:"-" gorm:"-"`                                                  // 进程内配置版本号, 用于阻止过期分组快照清理新节点的运行状态。
 }
 
 // 分组内一个可选择的渠道授权分组项。

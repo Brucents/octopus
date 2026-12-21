@@ -25,6 +25,8 @@ func resetRelayRuntime(t *testing.T) {
 		routeMu.Unlock()
 		keyHealthMu.Lock()
 		clear(keyHealth)
+		clear(keyRuntimes)
+		keyAttemptSeq = 0
 		for stream := range keyHealthStreams {
 			delete(keyHealthStreams, stream)
 			close(stream)
@@ -286,4 +288,77 @@ func TestKeyHealthStreamCongestionAndConcurrentClose(t *testing.T) {
 		}(worker)
 	}
 	wg.Wait()
+}
+
+func TestKeyHealthGenerationAndSequenceIsolation(t *testing.T) {
+	resetRelayRuntime(t)
+
+	// 1. 凭据处于健康态时发出旧请求，期间替换凭据（ClearChannelKeyHealth），旧请求迟到返回 401/429 不得污染新凭据。
+	staleAttempt := BeginKeyAttempt(1, 10)
+	ClearChannelKeyHealth(10, 1)
+	if MarkKeyInvalidForAttempt(staleAttempt, 10, "stale 401") {
+		t.Fatal("stale generation 401 should be ignored")
+	}
+	if MarkKeyCoolingForAttempt(staleAttempt, 10, time.Minute, "stale 429") {
+		t.Fatal("stale generation 429 should be ignored")
+	}
+	if state := KeyHealthOf(1, time.Now().UnixMilli()); state.Status != KeyHealthOK {
+		t.Fatalf("new key tainted by stale request: %+v", state)
+	}
+
+	// 2. 同一版本内，较早发出的成功请求迟到不得清除较新请求产生的 cooling 状态；较新成功请求可以清除 cooling。
+	earlyReq := BeginKeyAttempt(1, 10)
+	laterReq := BeginKeyAttempt(1, 10)
+	newestReq := BeginKeyAttempt(1, 10)
+	if !MarkKeyCoolingForAttempt(laterReq, 10, 30*time.Second, "rate limited") {
+		t.Fatal("expected cooling to apply")
+	}
+	if MarkKeyHealthyForAttempt(earlyReq) {
+		t.Fatal("older in-flight success must not clear newer cooling")
+	}
+	if state := KeyHealthOf(1, time.Now().UnixMilli()); state.Status != KeyHealthCooling {
+		t.Fatalf("cooling cleared by stale success: %+v", state)
+	}
+
+	// 3. 多个 429 并发返回时保留更晚的冷却截止时间。
+	longCool := BeginKeyAttempt(1, 10)
+	shortCool := BeginKeyAttempt(1, 10)
+	MarkKeyCoolingForAttempt(longCool, 10, 2*time.Minute, "long limit")
+	beforeShort := KeyHealthOf(1, time.Now().UnixMilli())
+	MarkKeyCoolingForAttempt(shortCool, 10, 10*time.Second, "short limit")
+	afterShort := KeyHealthOf(1, time.Now().UnixMilli())
+	if afterShort.CooldownUntil != beforeShort.CooldownUntil {
+		t.Fatalf("shorter 429 overwrote later cooldown: got %d, want %d", afterShort.CooldownUntil, beforeShort.CooldownUntil)
+	}
+
+	// 最新成功请求可清除 cooling。
+	afterAll := BeginKeyAttempt(1, 10)
+	if !MarkKeyHealthyForAttempt(afterAll) || KeyHealthOf(1, time.Now().UnixMilli()).Status != KeyHealthOK {
+		t.Fatalf("newest success did not clear cooling: %+v", KeyHealthOf(1, time.Now().UnixMilli()))
+	}
+
+	// 4. 已确认 invalid 后，在途成功（包括序号更新的请求）不得清除 invalid，仅人工恢复可解除。
+	_ = newestReq
+	inFlightSuccess := BeginKeyAttempt(1, 10)
+	invalidReq := BeginKeyAttempt(1, 10)
+	newerInFlight := BeginKeyAttempt(1, 10)
+	MarkKeyInvalidForAttempt(invalidReq, 10, "invalid_api_key")
+	if MarkKeyHealthyForAttempt(inFlightSuccess) || MarkKeyHealthyForAttempt(newerInFlight) {
+		t.Fatal("in-flight success must not clear confirmed invalid")
+	}
+	if state := KeyHealthOf(1, time.Now().UnixMilli()); state.Status != KeyHealthInvalid {
+		t.Fatalf("invalid cleared by in-flight success: %+v", state)
+	}
+
+	// 人工恢复推进 Generation，之前的请求结果全部失效。
+	ResetKeyHealth(1)
+	if state := KeyHealthOf(1, time.Now().UnixMilli()); state.Status != KeyHealthOK {
+		t.Fatalf("manual reset failed: %+v", state)
+	}
+	if MarkKeyInvalidForAttempt(newerInFlight, 10, "late 401 after reset") {
+		t.Fatal("pre-reset attempt should be ignored after manual reset")
+	}
+	if state := KeyHealthOf(1, time.Now().UnixMilli()); state.Status != KeyHealthOK {
+		t.Fatalf("reset key tainted by pre-reset request: %+v", state)
+	}
 }

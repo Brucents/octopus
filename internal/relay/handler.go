@@ -82,9 +82,10 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 		request := newRequestState(c.Request.Context(), metadata.Model, reasoningEffort, group.ID, requestProtocol, string(raw.Body), c.GetInt("api_key_id"))
 		ctx := request.requestCtx
 		triedItems := make(map[int]bool)
-		brokenItems := make(map[int]bool) // 本轮授权缺失或不可用的成员，不能作为重试候选。
+		brokenItems := make(map[int]bool)     // 本轮授权缺失或不可用的成员，不能作为重试候选。
 		triedNodes := make(map[int]bool)
-		nodeAttempts := make(map[int]int) // 单次请求在各渠道模型节点内的失败次数。
+		nodeAttempts := make(map[int]int)     // 当前轮次在各渠道模型节点内的失败次数。
+		nextRetryAt := make(map[int]time.Time) // 同一成员下次允许重试的最早时间。
 
 		for {
 			if ctx.Err() != nil {
@@ -101,45 +102,33 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				continue
 			}
 
-			// 先选节点再选健康凭据，优先使用未尝试的凭据，节点额度耗尽后再切换。
-			// 没有目标时等待重新选择, 期间人工切换渠道, 补齐成员或成员冷却到期即可让请求继续。
-			item := pickGroupItem(group, triedItems, brokenItems, triedNodes)
-			if item.ID == 0 {
-				if len(triedItems) > 0 || len(brokenItems) > 0 || len(triedNodes) > 0 {
+			// 先选节点再校验授权与渠道、检查重试间隔; 需要等待时先退避再回到顶部重读最新配置，
+			// 避免等待期间人工切换节点、停用渠道或替换凭据被旧选路结果覆盖。
+			selection := selectGroupTarget(group, triedItems, brokenItems, triedNodes, nextRetryAt)
+			if selection.waitFor > 0 {
+				if !request.waitDuration(ctx, selection.waitFor) {
+					return
+				}
+				continue
+			}
+			if selection.exhausted {
+				if len(triedItems) > 0 || len(brokenItems) > 0 || len(triedNodes) > 0 || len(nextRetryAt) > 0 {
 					clear(triedItems)
 					clear(brokenItems)
 					clear(triedNodes)
 					clear(nodeAttempts)
+					clear(nextRetryAt)
 				}
 				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
 					return
 				}
 				continue
 			}
-
-			// 成员指向的授权缺失, 凭据被停用或两侧已被删除时等待, 该成员可能很快被改回可用配置。
-			// ChannelGrantGet 一次校验齐这几种情况, 取到的授权必然可直接转发, 无需再逐项检查。
-			grant, err := op.ChannelGrantGet(item.ChannelGrantID)
-			if err != nil {
-				brokenItems[item.ID] = true
-				releaseRouteProbe(group, item.ID)
-				continue
-			}
+			item := selection.item
+			grant := selection.grant
 			channelModel := grant.ChannelModel
 			channelKey := grant.ChannelKey
-
-			// 成员指向的渠道已被删除时同样等待, 该成员可能很快被改回可用渠道。
-			channel, err := op.ChannelGet(channelModel.ChannelID)
-			if err != nil || !channel.Enabled {
-				triedNodes[item.ChannelModelID] = true
-				releaseRouteProbe(group, item.ID)
-				continue
-			}
-			// 节点仍有尝试额度时可沿用原凭据，重复请求同一凭据前等待重试间隔。
-			if triedItems[item.ID] && !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds) {
-				releaseRouteProbe(group, item.ID)
-				return
-			}
+			channel := selection.channel
 
 			// 将分组成员配置的真实模型写入本轮上游请求。
 			raw.Body, err = sjson.SetBytes(raw.Body, "model", channelModel.Name)
@@ -230,11 +219,12 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				_ = op.ChannelKeyStatsUpdate(channelKey.ID, metrics)
 
 				triedItems[item.ID] = true
+				nextRetryAt[item.ID] = time.Now().Add(time.Duration(group.RelayConfig.MemberRetryIntervalSeconds) * time.Second)
 				nodeAttempts[item.ChannelModelID]++
-				if recordRouteFailure(group, item.ID, nodeAttempts[item.ChannelModelID], err) {
+				if recordRouteFailureForAttempt(group, item.ID, selection.attempt, nodeAttempts[item.ChannelModelID], err) {
 					triedNodes[item.ChannelModelID] = true
 				}
-				// 换另一把 Key 或切下一节点都立即执行，所有候选耗尽后才等待新一轮。
+				// 换另一把 Key 或切下一节点都立即执行，同 Key 重试或所有候选耗尽时在下次选路前退避。
 				continue
 			}
 			// 记录本轮已经取得可提交的上游响应。
@@ -247,7 +237,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			}
 			roundWaitTime := time.Since(roundStartedAt).Milliseconds() // 流式响应统计到启动事件可以提交为止。
 			// 上游成功后解除该成员的冷却与探测占用, 并按路由配置开始亲和。
-			recordRouteSuccess(group, item.ID)
+			recordRouteSuccessForAttempt(group, item.ID, selection.attempt)
 			// 同协议透传时原样返回上游响应头; 跨协议响应没有需要透传的响应头。
 			for key, values := range result.header {
 				c.Writer.Header()[key] = values

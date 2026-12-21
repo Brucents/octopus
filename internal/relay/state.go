@@ -178,11 +178,25 @@ func CancelRequest(id uint64) {
 
 // wait 在重新选择目标之前退避 seconds 秒; 客户端在退避期间断开时以取消终态定稿并返回 false。
 func (r *RequestState) wait(ctx context.Context, seconds int) bool {
+	return r.waitDuration(ctx, time.Duration(seconds)*time.Second)
+}
+
+// waitDuration 在重新选择目标之前退避指定时长; 客户端在退避期间断开时以取消终态定稿并返回 false。
+func (r *RequestState) waitDuration(ctx context.Context, duration time.Duration) bool {
+	if duration <= 0 {
+		if ctx.Err() != nil {
+			r.markCanceled(ctx.Err(), "", nil)
+			return false
+		}
+		return true
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		r.markCanceled(ctx.Err(), "", nil)
 		return false
-	case <-time.After(time.Duration(seconds) * time.Second):
+	case <-timer.C:
 		return true
 	}
 }

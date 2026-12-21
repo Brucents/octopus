@@ -477,3 +477,55 @@ func TestRouteSnapshotsIndependentAndConcurrentOperations(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestConcurrentSameKey401DoesNotCircuitHealthyNode(t *testing.T) {
+	resetRelayRuntime(t)
+	group := routeTestGroup(2)
+	group.RelayConfig.MemberMaxAttempts = 1
+	appendBackupNode(&group)
+
+	// 主备策略下 20 个并发请求全部命中 Key1 且都返回 401，仅算 1 把异常凭据，不得熔断含健康 Key2 的节点。
+	attempts := make([]KeyAttempt, 20)
+	for i := range attempts {
+		attempts[i] = BeginKeyAttempt(1, 1)
+	}
+	for _, att := range attempts {
+		recordRouteFailureForAttempt(group, 1, att, 1, testUpstreamError(401, "invalid_api_key"))
+	}
+	if state := RouteStateOf(group); len(state.NodeCooldowns) != 0 {
+		t.Fatalf("same-key concurrent 401 circuit-broke healthy node: %+v", state)
+	}
+	if got := pickGroupItem(group, nil, nil, nil); got.ChannelKeyID != 2 {
+		t.Fatalf("healthy backup key in same node was skipped: %+v", got)
+	}
+}
+
+func TestStaleGroupSnapshotDoesNotClearNewNodeState(t *testing.T) {
+	resetRelayRuntime(t)
+	staleGroup := routeTestGroup(1)
+	staleGroup.ConfigVersion = 1
+
+	updatedGroup := staleGroup
+	updatedGroup.ConfigVersion = 2
+	updatedGroup.Items = append([]model.GroupItem{}, staleGroup.Items...)
+	backup := appendBackupNode(&updatedGroup)
+	updatedGroup.KeyStrategy = model.GroupKeyStrategyRoundRobin
+
+	// 先用新配置触发节点 B 的冷却与游标状态。
+	pickGroupItem(updatedGroup, nil, nil, map[int]bool{10: true})
+	recordRouteFailure(updatedGroup, backup.ID, 2, testUpstreamError(502, "bad gateway"))
+	before := RouteStateOf(updatedGroup)
+	if before.NodeCooldowns[backup.ChannelModelID] <= time.Now().UnixMilli() {
+		t.Fatalf("expected node B to be cooling before stale failure: %+v", before)
+	}
+
+	// 节点 A 的在途请求持有旧快照（仅含节点 A）迟到失败，不得清除节点 B 的冷却与游标。
+	recordRouteFailure(staleGroup, staleGroup.Items[0].ID, 1, testUpstreamError(502, "bad gateway"))
+	after := RouteStateOf(updatedGroup)
+	if after.NodeCooldowns[backup.ChannelModelID] != before.NodeCooldowns[backup.ChannelModelID] {
+		t.Fatalf("stale snapshot cleared node B cooldown: before=%+v after=%+v", before, after)
+	}
+	if after.RRCursor[backup.ChannelModelID] != before.RRCursor[backup.ChannelModelID] {
+		t.Fatalf("stale snapshot cleared node B cursor: before=%+v after=%+v", before, after)
+	}
+}

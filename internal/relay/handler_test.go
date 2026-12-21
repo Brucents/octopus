@@ -276,3 +276,179 @@ func TestForwardSharedInvalidKeyAndManualRoundRobin(t *testing.T) {
 		t.Fatalf("manual healthy key rotation = %v, want %v", got, want)
 	}
 }
+
+func TestForwardSwitchManualNodeDuringRetryWait(t *testing.T) {
+	setupForwardDB(t)
+	var callsMu sync.Mutex
+	var calls []string
+	firstFailed := make(chan struct{}, 1)
+
+	nodeA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsMu.Lock()
+		calls = append(calls, "A")
+		callsMu.Unlock()
+		select {
+		case firstFailed <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"error":{"message":"bad gateway"}}`)
+	}))
+	defer nodeA.Close()
+
+	nodeB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsMu.Lock()
+		calls = append(calls, "B")
+		callsMu.Unlock()
+		writeForwardSuccess(w)
+	}))
+	defer nodeB.Close()
+
+	chA := createForwardChannel(t, "A", nodeA.URL, 1)
+	chB := createForwardChannel(t, "B", nodeB.URL, 1)
+	group := createForwardGroup(t, "manual-switch", model.GroupKeyStrategyPriority, chA.ID, chB.ID)
+	manual := model.GroupModeManual
+	activeA := group.Items[0].ID
+	activeB := group.Items[1].ID
+	config := group.RelayConfig
+	config.MemberMaxAttempts = 2
+	config.MemberRetryIntervalSeconds = 1
+	if _, err := op.GroupUpdate(group.ID, &model.GroupUpdateRequest{
+		Mode:         &manual,
+		ActiveItemID: &activeA,
+		RelayConfig:  &config,
+	}, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 首次请求命中 A 并返回 502 后进入重试等待，期间手动切换到 B，下一次重试必须立即发往 B。
+	go func() {
+		<-firstFailed
+		time.Sleep(150 * time.Millisecond)
+		_, _ = op.GroupUpdate(group.ID, &model.GroupUpdateRequest{ActiveItemID: &activeB}, context.Background())
+	}()
+
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", Forward(llm.APIFormatOpenAIChatCompletion))
+	response := forwardRequest(t, engine, group.Name, false, 5*time.Second)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "ok") {
+		t.Fatalf("unexpected response: %d %s", response.Code, response.Body.String())
+	}
+	callsMu.Lock()
+	got := append([]string{}, calls...)
+	callsMu.Unlock()
+	want := []string{"A", "B"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls = %v, want %v (stale node was retried after manual switch)", got, want)
+	}
+}
+
+func TestForwardReplacedKeyNotTaintedByInFlight401(t *testing.T) {
+	setupForwardDB(t)
+	inFlightStarted := make(chan struct{}, 1)
+	releaseOldReq := make(chan struct{})
+	var oldDone sync.WaitGroup
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader := r.Header.Get("Authorization")
+		if authHeader == "Bearer test-value-key-001" {
+			select {
+			case inFlightStarted <- struct{}{}:
+			default:
+			}
+			<-releaseOldReq
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":{"code":"invalid_api_key","message":"old key revoked"}}`)
+			return
+		}
+		writeForwardSuccess(w)
+	}))
+	defer upstream.Close()
+
+	ch := createForwardChannel(t, "A", upstream.URL, 1)
+	group := createForwardGroup(t, "replace-key", model.GroupKeyStrategyPriority, ch.ID)
+	config := group.RelayConfig
+	config.MemberRetryIntervalSeconds = 1
+	if _, err := op.GroupUpdate(group.ID, &model.GroupUpdateRequest{RelayConfig: &config}, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", Forward(llm.APIFormatOpenAIChatCompletion))
+
+	oldDone.Add(1)
+	var firstResp *httptest.ResponseRecorder
+	go func() {
+		defer oldDone.Done()
+		firstResp = forwardRequest(t, engine, group.Name, false, 5*time.Second)
+	}()
+
+	<-inFlightStarted
+	// 在途请求尚未返回期间替换凭据值并清理旧健康版本。
+	keyID := op.ChannelKeysByChannel(ch.ID)[0].ID
+	ch.Keys[0].Key = "test-value-key-new"
+	if _, err := op.ChannelUpdate(ch, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ClearChannelKeyHealth(ch.ID, keyID)
+	close(releaseOldReq)
+
+	oldDone.Wait()
+	if firstResp.Code != http.StatusOK {
+		t.Fatalf("request should succeed after retry with replaced key: %d %s", firstResp.Code, firstResp.Body.String())
+	}
+	if state := KeyHealthOf(keyID, time.Now().UnixMilli()); state.Status != KeyHealthOK {
+		t.Fatalf("replaced key was tainted by in-flight 401: %+v", state)
+	}
+}
+
+func TestForwardPerRoundAttemptBudgetRecoversOnNextRound(t *testing.T) {
+	setupForwardDB(t)
+	var callsMu sync.Mutex
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callsMu.Lock()
+		calls++
+		attempt := calls
+		callsMu.Unlock()
+		if attempt == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `{"error":{"message":"temporary outage"}}`)
+			return
+		}
+		writeForwardSuccess(w)
+	}))
+	defer upstream.Close()
+
+	ch := createForwardChannel(t, "A", upstream.URL, 1)
+	group := createForwardGroup(t, "per-round", model.GroupKeyStrategyPriority, ch.ID)
+	manual := model.GroupModeManual
+	active := group.Items[0].ID
+	config := group.RelayConfig
+	config.MemberMaxAttempts = 1
+	config.MemberRetryIntervalSeconds = 1
+	if _, err := op.GroupUpdate(group.ID, &model.GroupUpdateRequest{
+		Mode:         &manual,
+		ActiveItemID: &active,
+		RelayConfig:  &config,
+	}, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", Forward(llm.APIFormatOpenAIChatCompletion))
+	start := time.Now()
+	response := forwardRequest(t, engine, group.Name, false, 5*time.Second)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "ok") {
+		t.Fatalf("expected recovery on second round: %d %s", response.Code, response.Body.String())
+	}
+	if time.Since(start) < time.Second {
+		t.Fatalf("next round started before retry interval: %v", time.Since(start))
+	}
+	callsMu.Lock()
+	gotCalls := calls
+	callsMu.Unlock()
+	if gotCalls != 2 {
+		t.Fatalf("calls = %d, want 2", gotCalls)
+	}
+}

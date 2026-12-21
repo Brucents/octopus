@@ -282,3 +282,36 @@ func TestUpdateChannelReturnsConflictOnStaleRevision(t *testing.T) {
 		t.Fatalf("stale update status = %d, want 409: %s", conflictResp.Code, conflictResp.Body.String())
 	}
 }
+
+func TestImportDBClearsReplacedKeyHealthAndBumpsGeneration(t *testing.T) {
+	detail := setupChannelHealthDB(t)
+	keys := op.ChannelKeysByChannel(detail.ID)
+	target := keys[0]
+
+	staleAttempt := relay.BeginKeyAttempt(target.ID, detail.ID)
+	relay.MarkKeyInvalidForAttempt(staleAttempt, detail.ID, "invalid old key")
+	if relay.KeyHealthOf(target.ID, time.Now().UnixMilli()).Status != relay.KeyHealthInvalid {
+		t.Fatal("expected key to be invalid before import")
+	}
+
+	dump, err := op.DBExportAll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range dump.ChannelKeys {
+		if dump.ChannelKeys[i].ID == target.ID {
+			dump.ChannelKeys[i].Key = "test-secret-imported-replacement"
+		}
+	}
+
+	resp := callHealthHandler(t, importDB, http.MethodPost, "/api/v1/setting/import", "", dump)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("importDB failed: %d %s", resp.Code, resp.Body.String())
+	}
+	if state := relay.KeyHealthOf(target.ID, time.Now().UnixMilli()); state.Status != relay.KeyHealthOK {
+		t.Fatalf("imported replacement key retained invalid status: %+v", state)
+	}
+	if relay.MarkKeyInvalidForAttempt(staleAttempt, detail.ID, "late 401") {
+		t.Fatal("stale attempt tainted key replaced by backup import")
+	}
+}
