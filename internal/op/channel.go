@@ -394,7 +394,7 @@ func ChannelGrantGet(id int) (model.ChannelGrant, error) {
 }
 
 // ChannelGrantCandidates 返回全部渠道授权及其展示字段, 供分组页选取成员。
-// 可用性与 GroupList 补齐成员时同一口径: 渠道与凭据均启用即可用, 由此候选与已选成员不会各判一套。
+// 可用性与 GroupList 补齐成员时同一口径: 渠道与凭据均启用且模型已配置有效协议即可用, 由此候选与已选成员不会各判一套。
 // 两侧任一缺失的授权直接跳过: 它无法转发, 也无从展示名称。
 func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 	candidates := make([]model.ChannelGrantCandidate, 0, channelGrantCache.Len())
@@ -417,7 +417,7 @@ func ChannelGrantCandidates() []model.ChannelGrantCandidate {
 			ModelName:      channelModel.Name,
 			KeyName:        channelKey.Name,
 			Protocols:      channelModel.Protocols,
-			Available:      channel.Enabled && channelKey.Enabled,
+			Available:      channel.Enabled && channelKey.Enabled && channelModel.Protocols != 0,
 		})
 	}
 	sortGrantCandidates(candidates)

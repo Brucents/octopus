@@ -339,7 +339,8 @@
             "cooling": "Cooling {seconds}s",
             "affinity": "Affinity {seconds}s",
             "circuitOpen": "Circuit open {seconds}s",
-            "invalid": "Invalid"
+            "invalid": "Invalid",
+            "missingProtocol": "Missing protocol"
         },
         "detail": {
             "actions": {
@@ -651,6 +652,7 @@
             "keyGrantCount": "{count} model grants",
             "modelSearch": "Search models",
             "modelNoMatches": "No matching models",
+            "modelMissingProtocol": "Missing protocol",
             "grantFilterGranted": "Granted ({count})",
             "grantFilterUngranted": "Ungranted ({count})",
             "grantFilterAll": "All ({count})",

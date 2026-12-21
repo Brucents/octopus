@@ -339,7 +339,8 @@
             "cooling": "冷却 {seconds}s",
             "affinity": "亲和 {seconds}s",
             "circuitOpen": "熔断 {seconds}s",
-            "invalid": "已失效"
+            "invalid": "已失效",
+            "missingProtocol": "协议缺失"
         },
         "detail": {
             "actions": {
@@ -651,6 +652,7 @@
             "keyGrantCount": "{count} 个模型授权",
             "modelSearch": "搜索模型",
             "modelNoMatches": "没有匹配的模型",
+            "modelMissingProtocol": "协议缺失",
             "grantFilterGranted": "已授权 ({count})",
             "grantFilterUngranted": "未授权 ({count})",
             "grantFilterAll": "全部 ({count})",

@@ -60,6 +60,10 @@ export function NodeInfo({ node }: { node: MemberNode }) {
 }
 
 export function ProtocolTags({ protocols }: { protocols: number }) {
+    const t = useTranslations('group.card');
+    if (protocols === 0) {
+        return <span className="shrink-0 rounded border border-destructive/30 bg-destructive/10 px-1 text-[10px] leading-4 text-destructive">{t('missingProtocol')}</span>;
+    }
     return [
         { bit: Protocol.OpenAIChatCompletion, label: 'Chat' },
         { bit: Protocol.OpenAIResponse, label: 'Response' },
@@ -146,7 +150,7 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                     {group && !single && <KeyHealthPopover node={node} group={group} now={now} />}
                     {group && <MemberStatus group={group} channelModelId={node.channel_model_id}
                         itemId={single ? member.item_id : undefined} channelKeyId={single ? member.channel_key_id : undefined}
-                        now={now} active={active} activeClassName="p-1" />}
+                        protocols={member.protocols} now={now} active={active} activeClassName="p-1" />}
                     {!group && <>
                         {!single && <Button type="button" size="xs" variant="ghost" className="h-6 gap-0.5 px-1 text-[10px]"
                             aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>

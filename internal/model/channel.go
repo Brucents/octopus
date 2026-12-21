@@ -146,7 +146,7 @@ type ChannelGrantCandidate struct {
 	ModelName      string   `json:"model_name"`       // 授权引用的上游模型名称。
 	KeyName        string   `json:"key_name"`         // 授权引用的凭据名称。
 	Protocols      Protocol `json:"protocols"`        // 模型支持的协议位掩码, 由所属渠道模型带出。
-	Available      bool     `json:"available"`        // 渠道与凭据均启用且模型, 凭据均存在时为真。
+	Available      bool     `json:"available"`        // 渠道与凭据均启用、模型与凭据均存在且模型已配置有效协议时为真。
 }
 
 // GroupMatchSource 包含尚未获得任何模型授权的凭据，仅提供选择规则所需的主键和名称。

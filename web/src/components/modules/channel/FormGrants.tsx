@@ -167,6 +167,9 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                                     <button type="button" onClick={() => toggleModels([modelName], !isOpen)} aria-expanded={isOpen} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
                                         <ChevronRight className={'size-3.5 shrink-0 text-muted-foreground transition-transform ' + (isOpen ? 'rotate-90' : '')} />
                                         <span className="truncate text-sm">{modelName}</span>
+                                        {(state.modelProtocols.get(modelName) ?? 0) === 0 && (
+                                            <span className="shrink-0 rounded border border-destructive/30 bg-destructive/10 px-1 text-[10px] leading-4 text-destructive">{t('modelMissingProtocol')}</span>
+                                        )}
                                         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{granted}/{keyNames.length}</span>
                                     </button>
                                     <GrantCells state={state} setState={setState} models={[modelName]} locked={state.protocols !== 0} remove={() => removeModel(modelName)} icon={Trash2} tip={t('modelRemove')} />

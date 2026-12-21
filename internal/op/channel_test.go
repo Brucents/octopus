@@ -145,3 +145,49 @@ func TestChannelRejectsUndefinedProtocols(t *testing.T) {
 		t.Fatal("expected error for undefined channel protocol bits")
 	}
 }
+
+func TestZeroProtocolModelMarkedUnavailable(t *testing.T) {
+	setupGroupDB(t)
+	channel := createGroupTestChannel(t, "broken", "key-1")
+	group, err := GroupCreate(&model.GroupCreateRequest{
+		Name:  "broken-group",
+		Items: groupInputsForChannels(channel.ID),
+	}, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.GetDB().Model(&model.ChannelModel{}).Where("channel_id = ?", channel.ID).Update("protocols", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshCaches(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	candidates := ChannelGrantCandidates()
+	if len(candidates) != 1 || candidates[0].Protocols != 0 || candidates[0].Available {
+		t.Fatalf("zero-protocol candidate should be unavailable: %+v", candidates)
+	}
+	loaded, err := GroupGet(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Items) != 1 || loaded.Items[0].Protocols != 0 || loaded.Items[0].Available {
+		t.Fatalf("zero-protocol group item should be unavailable: %+v", loaded.Items)
+	}
+	if _, err := ChannelGrantGet(candidates[0].ID); err == nil {
+		t.Fatal("expected ChannelGrantGet to reject zero-protocol model")
+	}
+
+	channel.Models[0].Protocols = model.ProtocolAnthropicMessage
+	if _, err := ChannelUpdate(channel, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := GroupGet(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repaired.Items) != 1 || repaired.Items[0].Protocols != model.ProtocolAnthropicMessage || !repaired.Items[0].Available {
+		t.Fatalf("repaired group item should be available: %+v", repaired.Items)
+	}
+}

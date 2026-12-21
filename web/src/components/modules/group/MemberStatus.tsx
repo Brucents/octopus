@@ -11,6 +11,7 @@ interface MemberStatusProps {
     channelModelId?: number;
     itemId?: number;
     channelKeyId?: number;
+    protocols?: number;
     now: number;
     active?: boolean;
     activeClassName?: string;
@@ -41,7 +42,7 @@ export function useRuntimeClock(source?: Group | Group[]) {
     return now;
 }
 
-export function MemberStatus({ group, channelModelId, itemId, channelKeyId, now, active = false, activeClassName }: MemberStatusProps) {
+export function MemberStatus({ group, channelModelId, itemId, channelKeyId, protocols, now, active = false, activeClassName }: MemberStatusProps) {
     const t = useTranslations('group.card');
     const nodeCooldownUntil = group.mode === 'failover' && channelModelId !== undefined
         ? group.runtime.node_cooldowns?.[channelModelId] ?? 0 : 0;
@@ -51,7 +52,8 @@ export function MemberStatus({ group, channelModelId, itemId, channelKeyId, now,
     const affinityUntil = group.mode === 'failover' && active ? group.runtime.affinity_until : 0;
     let label: string | undefined;
     let tone: 'orange' | 'red' | 'cyan' = 'orange';
-    if (nodeCooldownUntil > now) label = t('circuitOpen', { seconds: Math.ceil((nodeCooldownUntil - now) / 1000) });
+    if (protocols === 0) { label = t('missingProtocol'); tone = 'red'; }
+    else if (nodeCooldownUntil > now) label = t('circuitOpen', { seconds: Math.ceil((nodeCooldownUntil - now) / 1000) });
     else if (health?.status === 'invalid') { label = t('invalid'); tone = 'red'; }
     else if (cooldownUntil > now) label = t('cooling', { seconds: Math.ceil((cooldownUntil - now) / 1000) });
     else if (affinityUntil > now) { label = t('affinity', { seconds: Math.ceil((affinityUntil - now) / 1000) }); tone = 'cyan'; }

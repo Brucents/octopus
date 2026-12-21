@@ -75,22 +75,41 @@ func migrateChannelGrants(db *gorm.DB) error {
 			return fmt.Errorf("failed to add channels.%s: %w", column.name, err)
 		}
 	}
-	// 用 CreateTable 而非 AutoMigrate: AutoMigrate 会顺着 ChannelKey 的外键回溯到父表 Channel 并一并迁移,
-	// 从而重建 channels, 其 DROP TABLE 会级联清空 channel_models。CreateTable 只建这两张表, 且同样带上外键。
-	for _, table := range []any{&model.ChannelKey{}, &model.ChannelGrant{}} {
-		if db.Migrator().HasTable(table) {
-			continue
+	// 用 CreateTable 而非 AutoMigrate: AutoMigrate 会顺着外键回溯到父表 Channel 并一并迁移,
+	// 从而重建 channels, 其 DROP TABLE 会级联清空 channel_models。CreateTable 只建目标表, 且同样带上外键。
+	// 使用版本 11 快照结构, 避免后续业务模型移除 channel_grants.protocols 后导致历史迁移丢协议。
+	if !db.Migrator().HasTable(&channelKeysV11{}) {
+		if err := db.Migrator().CreateTable(&channelKeysV11{}); err != nil {
+			return fmt.Errorf("failed to create channel_keys: %w", err)
 		}
-		if err := db.Migrator().CreateTable(table); err != nil {
-			return fmt.Errorf("failed to create channel_keys and channel_grants: %w", err)
+	}
+	// 在创建 channel_grants 之前补齐 channels -> channel_keys/channel_models 的外键约束:
+	// 否则后续主 AutoMigrate 在 SQLite 上重建这两张表补外键时会 DROP 原表, 在 foreign_keys=ON 下级联清空刚写入的 channel_grants。
+	if !db.Migrator().HasTable(&channelGrantsV11{}) {
+		if !db.Migrator().HasConstraint(&model.Channel{}, "Keys") {
+			if err := db.Migrator().CreateConstraint(&model.Channel{}, "Keys"); err != nil {
+				return fmt.Errorf("failed to create channel_keys foreign key: %w", err)
+			}
+		}
+		if db.Migrator().HasTable("channel_models") && !db.Migrator().HasConstraint(&model.Channel{}, "Models") {
+			if err := db.Migrator().CreateConstraint(&model.Channel{}, "Models"); err != nil {
+				return fmt.Errorf("failed to create channel_models foreign key: %w", err)
+			}
+		}
+		if err := db.Migrator().CreateTable(&channelGrantsV11{}); err != nil {
+			return fmt.Errorf("failed to create channel_grants: %w", err)
+		}
+	} else if !hasPhysicalColumn(db, "channel_grants", "protocols") {
+		if err := db.Migrator().AddColumn(&channelGrantsV11{}, "Protocols"); err != nil {
+			return fmt.Errorf("failed to add channel_grants.protocols: %w", err)
 		}
 	}
 
 	// 中途失败重跑时清空上轮写入的凭据与授权, 这两张表只由本迁移写入, 清空是安全的。
-	if err := db.Where("1 = 1").Delete(&model.ChannelGrant{}).Error; err != nil {
+	if err := db.Where("1 = 1").Delete(&channelGrantsV11{}).Error; err != nil {
 		return fmt.Errorf("failed to reset channel_grants: %w", err)
 	}
-	if err := db.Where("1 = 1").Delete(&model.ChannelKey{}).Error; err != nil {
+	if err := db.Where("1 = 1").Delete(&channelKeysV11{}).Error; err != nil {
 		return fmt.Errorf("failed to reset channel_keys: %w", err)
 	}
 
@@ -136,9 +155,11 @@ func migrateChannelGrants(db *gorm.DB) error {
 			}
 
 			// 原渠道级 key 为空时也建行, 保持模型与目标结构完整, 由用户后续补填。
-			channelKey := model.ChannelKey{
-				ChannelID:        row.ID,
-				ChannelKeyConfig: model.ChannelKeyConfig{Name: "default", Key: row.Key, Enabled: true},
+			channelKey := channelKeysV11{
+				ChannelID: row.ID,
+				Name:      "default",
+				Key:       row.Key,
+				Enabled:   true,
 			}
 			if err := tx.Create(&channelKey).Error; err != nil {
 				return fmt.Errorf("failed to create channel_key for channel %d: %w", row.ID, err)
@@ -148,8 +169,12 @@ func migrateChannelGrants(db *gorm.DB) error {
 
 		// 渠道与渠道模型的统计列原地保留, 不做任何搬动: 三级统计各自独立累加, 互不换算。
 		// channel_keys 是新增维度, 其统计从零开始。
-		channelModels := make([]model.ChannelModel, 0)
-		if err := tx.Order("id ASC").Find(&channelModels).Error; err != nil {
+		type legacyChannelModelRow struct {
+			ID        int // 渠道模型主键。
+			ChannelID int // 所属渠道主键。
+		}
+		channelModels := make([]legacyChannelModelRow, 0)
+		if err := tx.Table("channel_models").Select("id, channel_id").Order("id ASC").Find(&channelModels).Error; err != nil {
 			return fmt.Errorf("failed to read channel_models: %w", err)
 		}
 		grantIDByModel := make(map[int]int, len(channelModels))
@@ -158,7 +183,7 @@ func migrateChannelGrants(db *gorm.DB) error {
 			if !ok {
 				continue
 			}
-			grant := model.ChannelGrant{
+			grant := channelGrantsV11{
 				ChannelModelID: channelModel.ID,
 				ChannelKeyID:   keyID,
 				Protocols:      protocolByChannel[channelModel.ChannelID],
@@ -240,7 +265,8 @@ func migrateGroupItemsToGrants(db *gorm.DB, grantIDByModel map[int]int) error {
 	if err := db.Migrator().DropTable(&model.GroupItem{}); err != nil {
 		return fmt.Errorf("failed to drop legacy group_items: %w", err)
 	}
-	if err := db.AutoMigrate(&model.GroupItem{}); err != nil {
+	// 用 CreateTable 仅重建 group_items, 避免 AutoMigrate 回溯迁移 channel_keys/channel_models/channel_grants。
+	if err := db.Migrator().CreateTable(&model.GroupItem{}); err != nil {
 		return fmt.Errorf("failed to create group_items: %w", err)
 	}
 	if len(items) > 0 {
