@@ -16,7 +16,7 @@ import { getModelIcon } from '@/lib/model-icons';
 import type { SelectedMember } from './ItemList';
 import { MemberList, ProtocolTags } from './ItemList';
 import { MatchRules, MatchPreview } from './MatchRules';
-import { aggregateMembers, blankRule, insertMembers, memberInput, missingScope, previewMembers, type MemberNode } from './utils';
+import { aggregateMembers, blankRule, insertMembers, memberInput, missingScope, previewMembers, type MemberNode, type RuntimeGroup } from './utils';
 
 const emptyRules = [blankRule()];
 
@@ -152,6 +152,8 @@ function SortSection({
     onClear,
     keyStrategy,
     onRemoveMembers,
+    runtimeGroup,
+    now,
 }: {
     members: SelectedMember[];
     onReorder: (members: SelectedMember[]) => void;
@@ -160,6 +162,8 @@ function SortSection({
     onClear: () => void;
     keyStrategy: GroupKeyStrategy;
     onRemoveMembers: (ids: string[]) => void;
+    runtimeGroup?: RuntimeGroup;
+    now: number;
 }) {
     const t = useTranslations('group');
     const nodeCount = aggregateMembers(members).length;
@@ -200,6 +204,8 @@ function SortSection({
                     keyStrategy={keyStrategy}
                     removingIds={removingIds}
                     showConfirmDelete={false}
+                    runtimeGroup={runtimeGroup}
+                    now={now}
                 />
             </div>
         </div>
@@ -208,6 +214,8 @@ function SortSection({
 
 export function GroupEditor({
     initial,
+    liveGroup,
+    now = 0,
     submitText,
     submittingText,
     isSubmitting,
@@ -215,6 +223,8 @@ export function GroupEditor({
     onCancel,
 }: {
     initial?: Omit<GroupCreateRequest, 'items' | 'key_strategy'> & { key_strategy?: GroupKeyStrategy; members: SelectedMember[] };
+    liveGroup?: RuntimeGroup;
+    now?: number;
     submitText: string;
     submittingText: string;
     isSubmitting: boolean;
@@ -402,6 +412,8 @@ export function GroupEditor({
                                     keyStrategy={keyStrategy}
                                     removingIds={removingIds}
                                     onClear={handleClearMembers}
+                                    runtimeGroup={liveGroup}
+                                    now={now}
                                 />
                             </div>
                         </TabsContent>

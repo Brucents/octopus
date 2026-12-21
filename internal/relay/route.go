@@ -20,9 +20,9 @@ type RouteState struct {
 	Cooldowns      map[int]int64          `json:"cooldowns"`
 	NodeCooldowns  map[int]int64          `json:"node_cooldowns"`
 	KeyHealth      map[int]KeyHealthState `json:"key_health"`
+	RRCursor       map[int]int            `json:"rr_cursor"` // 各渠道模型节点下一次轮询的起始下标。
 
 	affinityArmed       bool
-	rrCursor            map[int]int
 	nodeConsecutiveFail map[int]int
 }
 
@@ -64,7 +64,7 @@ func ResetGroupCursors(groupID int) {
 	routeMu.Lock()
 	defer routeMu.Unlock()
 	if route := routes[groupID]; route != nil {
-		clear(route.rrCursor)
+		clear(route.RRCursor)
 	}
 }
 
@@ -163,7 +163,7 @@ func pickGroupItem(group model.Group, triedItems, brokenItems, excludeNodes map[
 func pickNodeKey(route *RouteState, node routeNode, strategy model.GroupKeyStrategy, triedItems, brokenItems map[int]bool, now int64) model.GroupItem {
 	start := 0
 	if strategy == model.GroupKeyStrategyRoundRobin {
-		start = route.rrCursor[node.id] % len(node.items)
+		start = route.RRCursor[node.id] % len(node.items)
 	}
 	for _, untriedOnly := range []bool{true, false} {
 		for i := range node.items {
@@ -173,7 +173,7 @@ func pickNodeKey(route *RouteState, node routeNode, strategy model.GroupKeyStrat
 				continue
 			}
 			if strategy == model.GroupKeyStrategyRoundRobin {
-				route.rrCursor[node.id] = (index + 1) % len(node.items)
+				route.RRCursor[node.id] = (index + 1) % len(node.items)
 			}
 			return item
 		}
@@ -282,7 +282,7 @@ func releaseRouteProbe(group model.Group, itemID int) {
 func newRouteState(groupID int) RouteState {
 	return RouteState{
 		GroupID: groupID, Cooldowns: make(map[int]int64), NodeCooldowns: make(map[int]int64), KeyHealth: make(map[int]KeyHealthState),
-		rrCursor: make(map[int]int), nodeConsecutiveFail: make(map[int]int),
+		RRCursor: make(map[int]int), nodeConsecutiveFail: make(map[int]int),
 	}
 }
 
@@ -328,9 +328,9 @@ func (route *RouteState) retainMembers(members []model.GroupItem) {
 			delete(route.NodeCooldowns, id)
 		}
 	}
-	for id := range route.rrCursor {
+	for id := range route.RRCursor {
 		if !nodes[id] {
-			delete(route.rrCursor, id)
+			delete(route.RRCursor, id)
 		}
 	}
 	for id := range route.nodeConsecutiveFail {
@@ -363,7 +363,7 @@ func cloneRouteState(route RouteState) RouteState {
 	route.Cooldowns = maps.Clone(route.Cooldowns)
 	route.NodeCooldowns = maps.Clone(route.NodeCooldowns)
 	route.KeyHealth = maps.Clone(route.KeyHealth)
-	route.rrCursor = maps.Clone(route.rrCursor)
+	route.RRCursor = maps.Clone(route.RRCursor)
 	route.nodeConsecutiveFail = maps.Clone(route.nodeConsecutiveFail)
 	return route
 }

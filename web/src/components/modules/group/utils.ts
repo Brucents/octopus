@@ -1,5 +1,7 @@
-import type { Group, GroupItemInput, GroupMatchRule } from '@/api/group';
+import type { Group, GroupItemInput, GroupKeyStrategy, GroupMatchRule } from '@/api/group';
 import type { SelectedMember } from './ItemList';
+
+export type RuntimeGroup = Pick<Group, 'runtime' | 'mode' | 'key_strategy'>;
 
 export type MemberNode = {
     key: string;
@@ -58,7 +60,7 @@ export function insertMembers(members: SelectedMember[], additions: SelectedMemb
     return next;
 }
 
-export function getMemberRuntimeState(member: SelectedMember, group: Group, now: number) {
+export function getMemberRuntimeState(member: SelectedMember, group: Pick<Group, 'runtime'>, now: number) {
     const health = group.runtime.key_health?.[member.channel_key_id];
     const cooldownUntil = Math.max(health?.status === 'cooling' ? health.cooldown_until : 0,
         member.item_id === undefined ? 0 : (group.runtime.cooldowns?.[member.item_id] ?? 0));
@@ -67,6 +69,36 @@ export function getMemberRuntimeState(member: SelectedMember, group: Group, now:
     const canReset = member.enabled && (health?.status === 'invalid'
         || (health?.status === 'cooling' && health.cooldown_until > now));
     return { status, cooldownUntil, reason: health?.reason, canReset };
+}
+
+// getNodeKeyPointer 计算节点内当前使用的凭据与下一次调度会选中的凭据。
+// 轮询从 rr_cursor 指向的下标开始找第一个可用凭据，主备从列表头部开始找。
+export function getNodeKeyPointer(
+    node: MemberNode,
+    group: Pick<Group, 'runtime' | 'mode'>,
+    now: number,
+    strategy: GroupKeyStrategy,
+) {
+    const { runtime } = group;
+    const currentItemId = runtime.current_item_id && node.members.some((member) => member.item_id === runtime.current_item_id)
+        ? runtime.current_item_id : undefined;
+    if (group.mode === 'manual' && runtime.current_model_id !== node.channel_model_id) {
+        return { currentItemId: undefined, nextItemId: undefined, cursorIndex: undefined };
+    }
+    const total = node.members.length;
+    if (!total) return { currentItemId, nextItemId: undefined, cursorIndex: undefined };
+    const cursorIndex = strategy === 'round_robin' ? (runtime.rr_cursor?.[node.channel_model_id] ?? 0) % total : undefined;
+    const start = cursorIndex ?? 0;
+    let nextItemId: number | undefined;
+    for (let i = 0; i < total; i++) {
+        const member = node.members[(start + i) % total];
+        if (member.item_id === undefined) continue;
+        if (getMemberRuntimeState(member, group, now).status === 'ok') {
+            nextItemId = member.item_id;
+            break;
+        }
+    }
+    return { currentItemId, nextItemId, cursorIndex };
 }
 
 export function getNodeRuntimeStats(node: MemberNode, group: Group, now: number) {

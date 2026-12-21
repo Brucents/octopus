@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Layers, GripVertical, X, Trash2, ArrowUp, ArrowDown, ChevronRight } from 'lucide-react';
+import { Layers, GripVertical, X, Trash2, ArrowUp, ArrowDown, ArrowRight, ChevronRight } from 'lucide-react';
 import { DragDropContext, Draggable, Droppable, type DraggableProvided, type DropResult } from '@hello-pangea/dnd';
 import { motion, AnimatePresence } from 'motion/react';
 import { useTranslations } from 'use-intl';
@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input';
 import { IconButton } from '@/components/common/IconButton';
 import { MemberStatus } from './MemberStatus';
 import { KeyHealthPopover } from './KeyHealthPopover';
-import { aggregateMembers, flattenNodes, getNodeRuntimeStats, type MemberNode } from './utils';
+import { aggregateMembers, flattenNodes, getMemberRuntimeState, getNodeKeyPointer, getNodeRuntimeStats, type MemberNode, type RuntimeGroup } from './utils';
 
 export interface SelectedMember {
     id: string;
@@ -90,17 +90,19 @@ interface MemberListProps {
     removingIds?: Set<string>;
     showConfirmDelete?: boolean;
     layoutScope?: string;
+    runtimeGroup?: RuntimeGroup;
 }
 
 /* eslint-disable react-hooks/refs -- DnD 的 imperative ref/props 是库要求的渲染接口。 */
 function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onRemoveMembers, onActivateNode,
-    keyStrategy, group, now, isRemoving, showConfirmDelete, layoutScope, dnd, isDragging }: {
+    keyStrategy, group, now, isRemoving, showConfirmDelete, layoutScope, dnd, isDragging, runtimeGroup }: {
     node: MemberNode; nodes: MemberNode[]; index: number;
     onReorder: MemberListProps['onReorder']; onRemove: MemberListProps['onRemove'];
     onRemoveNode?: MemberListProps['onRemoveNode']; onRemoveMembers?: MemberListProps['onRemoveMembers'];
     onActivateNode?: MemberListProps['onActivateNode']; keyStrategy: GroupKeyStrategy;
     group?: Group; now: number; isRemoving: boolean; showConfirmDelete: boolean;
     layoutScope: string; dnd: DraggableProvided; isDragging: boolean;
+    runtimeGroup?: RuntimeGroup;
 }) {
     const t = useTranslations('group');
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -120,6 +122,10 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
     const canActivate = onActivateNode && group?.mode === 'manual';
     const filteredMembers = node.members.map((current, memberIndex) => ({ current, memberIndex }))
         .filter(({ current }) => current.key_name.toLowerCase().includes(search.trim().toLowerCase()));
+    const pointer = runtimeGroup ? getNodeKeyPointer(node, runtimeGroup, now, keyStrategy) : undefined;
+    const nextMember = pointer?.nextItemId === undefined ? undefined
+        : node.members.find((current) => current.item_id === pointer.nextItemId);
+    const hasRuntime = !!runtimeGroup && node.members.some((current) => current.item_id !== undefined);
     return (
         <div ref={dnd.innerRef} {...dnd.draggableProps}
             className={cn('rounded-lg grid transition-[grid-template-rows] duration-200', isRemoving ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]')}
@@ -178,26 +184,76 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                         </motion.div>}
                     </AnimatePresence>
                 </div>
-                {!group && !single && expanded && !isDragging && <div className="space-y-1 border-t border-border/40 px-2 py-1.5">
+                {!group && !single && expanded && !isDragging && <div className="border-t border-border/40 px-2 pb-2 pt-1.5">
+                    <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[10px] text-muted-foreground">
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
+                            {t(keyStrategy === 'round_robin' ? 'form.roundRobin' : 'form.priority')}
+                        </span>
+                        {hasRuntime && nextMember ? (
+                            <span className="inline-flex min-w-0 items-center gap-1">
+                                <ArrowRight className="size-3 shrink-0 text-primary" />
+                                <span className="truncate">{t('form.nextKeySummary', { name: nextMember.key_name })}</span>
+                            </span>
+                        ) : hasRuntime ? <span>{t('form.noAvailableKey')}</span> : (
+                            <span className="truncate">{t(keyStrategy === 'round_robin' ? 'form.roundRobinOrderHint' : 'form.priorityOrderHint')}</span>
+                        )}
+                        {hasRuntime && pointer?.cursorIndex !== undefined && (
+                            <span className="ml-auto tabular-nums">{t('form.pointerPosition', { position: pointer.cursorIndex + 1, total: node.members.length })}</span>
+                        )}
+                    </div>
                     {node.members.length > 5 && <Input value={search} onChange={(event) => setSearch(event.target.value)}
-                        placeholder={t('pool.searchKeys')} aria-label={t('pool.searchKeys')} className="h-6 rounded-lg text-xs" />}
-                    {keyStrategy === 'round_robin' && <p className="px-1 text-[10px] text-muted-foreground">{t('form.roundRobinOrderHint')}</p>}
+                        placeholder={t('pool.searchKeys')} aria-label={t('pool.searchKeys')} className="mb-1.5 h-6 rounded-lg text-xs" />}
                     {!filteredMembers.length && <p className="py-2 text-center text-xs text-muted-foreground">{t('pool.empty')}</p>}
-                    {filteredMembers.map(({ current, memberIndex }) => (
-                        <div key={current.id} className="flex items-center gap-1.5 rounded px-1 py-1">
-                            <span className="min-w-0 flex-1 truncate text-xs" title={current.key_name}>{current.key_name}</span>
-                            <Badge variant="secondary" className="px-1 py-0 text-[10px]">{t(current.automatic ? 'form.automatic' : 'form.manual')}</Badge>
-                            <ProtocolTags protocols={current.protocols} />
-                            {keyStrategy === 'priority' && <>
-                                <IconButton aria-label={t('form.moveUp')} disabled={memberIndex === 0} className="size-5 shrink-0"
-                                    onClick={() => moveKey(memberIndex, memberIndex - 1)}><ArrowUp className="size-3" /></IconButton>
-                                <IconButton aria-label={t('form.moveDown')} disabled={memberIndex === node.members.length - 1} className="size-5 shrink-0"
-                                    onClick={() => moveKey(memberIndex, memberIndex + 1)}><ArrowDown className="size-3" /></IconButton>
-                            </>}
-                            <IconButton className="size-5 shrink-0 hover:text-destructive" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
-                                onClick={() => onRemove(current.id)}><X className="size-3" /></IconButton>
-                        </div>
-                    ))}
+                    <div className="space-y-1">
+                        {filteredMembers.map(({ current, memberIndex }) => {
+                            const runtime = runtimeGroup && current.item_id !== undefined ? getMemberRuntimeState(current, runtimeGroup, now) : undefined;
+                            const isCurrent = pointer?.currentItemId !== undefined && current.item_id === pointer.currentItemId;
+                            const isNext = pointer?.nextItemId !== undefined && current.item_id === pointer.nextItemId;
+                            const statusLabel = runtime ? runtime.status === 'cooling'
+                                ? t('pool.cooling', { seconds: Math.ceil((runtime.cooldownUntil - now) / 1000) })
+                                : t('pool.' + runtime.status) : '';
+                            const statusDot = !runtime ? 'bg-muted-foreground/25' : runtime.status === 'invalid' ? 'bg-destructive'
+                                : runtime.status === 'cooling' ? 'bg-orange-500' : runtime.status === 'disabled' ? 'bg-muted-foreground/40' : 'bg-green-500';
+                            return (
+                                <div key={current.id} className={cn('flex items-center gap-1.5 rounded-lg border px-1.5 py-1 transition-colors',
+                                    isNext ? 'border-primary/30 bg-primary/5' : isCurrent ? 'border-border/50 bg-muted/30' : 'border-transparent hover:bg-muted/40')}>
+                                    <span className={cn('w-4 shrink-0 text-center font-mono text-[10px] tabular-nums',
+                                        isNext ? 'font-semibold text-primary' : 'text-muted-foreground')}>{memberIndex + 1}</span>
+                                    {runtimeGroup && (
+                                        <Tooltip>
+                                            <TooltipTrigger asChild>
+                                                <span tabIndex={runtime && runtime.status !== 'ok' ? 0 : undefined} aria-label={statusLabel || undefined}
+                                                    className={cn('size-1.5 shrink-0 rounded-full', statusDot)} />
+                                            </TooltipTrigger>
+                                            {runtime && <TooltipContent className="max-w-64 break-words">{runtime.reason || statusLabel}</TooltipContent>}
+                                        </Tooltip>
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate text-xs" title={current.key_name}>{current.key_name}</span>
+                                    {runtime && runtime.status !== 'ok' && (
+                                        <span className={cn('shrink-0 text-[10px]', runtime.status === 'invalid' ? 'text-destructive'
+                                            : runtime.status === 'cooling' ? 'text-orange-600 dark:text-orange-400' : 'text-muted-foreground')}>{statusLabel}</span>
+                                    )}
+                                    {(isCurrent || isNext) && (
+                                        <Badge variant="outline" className={cn('h-4 shrink-0 gap-0.5 rounded px-1 py-0 text-[9px] font-medium',
+                                            isNext ? 'border-primary/30 bg-primary/10 text-primary' : 'border-border/60 text-muted-foreground')}>
+                                            {isNext && <ArrowRight className="size-2.5" />}
+                                            {isCurrent && isNext ? t('form.currentAndNextKey') : isCurrent ? t('form.currentKey') : t('form.nextKey')}
+                                        </Badge>
+                                    )}
+                                    <Badge variant="secondary" className="px-1 py-0 text-[10px]">{t(current.automatic ? 'form.automatic' : 'form.manual')}</Badge>
+                                    <ProtocolTags protocols={current.protocols} />
+                                    {keyStrategy === 'priority' && <>
+                                        <IconButton aria-label={t('form.moveUp')} disabled={memberIndex === 0} className="size-5 shrink-0"
+                                            onClick={() => moveKey(memberIndex, memberIndex - 1)}><ArrowUp className="size-3" /></IconButton>
+                                        <IconButton aria-label={t('form.moveDown')} disabled={memberIndex === node.members.length - 1} className="size-5 shrink-0"
+                                            onClick={() => moveKey(memberIndex, memberIndex + 1)}><ArrowDown className="size-3" /></IconButton>
+                                    </>}
+                                    <IconButton className="size-5 shrink-0 hover:text-destructive" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
+                                        onClick={() => onRemove(current.id)}><X className="size-3" /></IconButton>
+                                </div>
+                            );
+                        })}
+                    </div>
                 </div>}
             </div>
         </div>
@@ -207,7 +263,7 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
 
 export function MemberList({ members: currentMembers, onReorder, onRemove, onRemoveNode, onRemoveMembers, onActivateNode,
     keyStrategy = 'priority', group, now = 0, autoScrollOnAdd = true, removingIds = new Set(), showConfirmDelete = true,
-    layoutScope: externalLayoutScope }: MemberListProps) {
+    layoutScope: externalLayoutScope, runtimeGroup }: MemberListProps) {
     const [dragMembers, setDragMembers] = useState<SelectedMember[]>();
     const members = dragMembers ?? currentMembers;
     const nodes = aggregateMembers(members);
@@ -240,7 +296,7 @@ export function MemberList({ members: currentMembers, onReorder, onRemove, onRem
         <MemberItem node={node} nodes={nodes} index={index} onReorder={onReorder} onRemove={onRemove}
             onRemoveNode={onRemoveNode} onRemoveMembers={onRemoveMembers} onActivateNode={onActivateNode}
             keyStrategy={keyStrategy} group={group} now={now} isRemoving={node.members.every((member) => removingIds.has(member.id))}
-            showConfirmDelete={showConfirmDelete} layoutScope={layoutScope} dnd={dnd} isDragging={isDragging} />
+            showConfirmDelete={showConfirmDelete} layoutScope={layoutScope} dnd={dnd} isDragging={isDragging} runtimeGroup={runtimeGroup} />
     );
     return (
         <div className="relative h-full min-h-0">

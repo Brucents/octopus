@@ -187,7 +187,13 @@ func TestRoundRobin100KeysAndCursorReset(t *testing.T) {
 		}
 		recordRouteSuccess(group, item.ID)
 	}
+	if got := RouteStateOf(group).RRCursor[10]; got != 1 {
+		t.Fatalf("round robin cursor=%d, want 1", got)
+	}
 	ResetGroupCursors(group.ID)
+	if got := RouteStateOf(group).RRCursor[10]; got != 0 {
+		t.Fatalf("round robin cursor not reset: %d", got)
+	}
 	if item := pickGroupItem(group, nil, nil, nil); item.ChannelKeyID != 1 {
 		t.Fatalf("cursor not reset: %+v", item)
 	}

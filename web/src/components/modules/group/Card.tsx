@@ -23,17 +23,20 @@ import {
 interface EditDialogContentProps {
     group: Group;
     displayMembers: SelectedMember[];
+    now: number;
     isSubmitting: boolean;
     onSubmit: (values: GroupCreateRequest, membersEdited: boolean, onDone: () => void) => void;
 }
 
-function EditDialogContent({ group, displayMembers, isSubmitting, onSubmit }: EditDialogContentProps) {
+function EditDialogContent({ group, displayMembers, now, isSubmitting, onSubmit }: EditDialogContentProps) {
     const { setIsOpen } = useMorphingDialog();
     const t = useTranslations('group');
     return (
         <MorphingDialogDescription className="flex-1 min-h-0 overflow-hidden">
             <GroupEditor
                 key={`edit-group-${group.id}`}
+                liveGroup={group}
+                now={now}
                 initial={{
                     name: group.name,
                     match_rules: group.match_rules,
@@ -186,6 +189,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                                 <EditDialogContent
                                     group={group}
                                     displayMembers={displayMembers}
+                                    now={now}
                                     isSubmitting={updateGroup.isPending}
                                     onSubmit={handleSubmitEdit}
                                 />

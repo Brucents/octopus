@@ -69,6 +69,7 @@ export interface GroupRuntime {
     cooldowns: Record<number, number>;
     node_cooldowns: Record<number, number>;
     key_health: Record<number, KeyHealthState>;
+    rr_cursor: Record<number, number>; // 各渠道模型节点下一次轮询的起始下标。
 }
 
 // Group 是客户端模型名称对应的渠道分组。
