@@ -433,7 +433,7 @@ func sortGrantCandidates(candidates []model.ChannelGrantCandidate) {
 		if candidates[i].ModelName != candidates[j].ModelName {
 			return candidates[i].ModelName < candidates[j].ModelName
 		}
-		return candidates[i].KeyName < candidates[j].KeyName
+		return xstrings.CompareNatural(candidates[i].KeyName, candidates[j].KeyName) < 0
 	})
 }
 
