@@ -1,5 +1,5 @@
 import { memo, useState, useMemo, useCallback } from 'react';
-import { Trash2, X, Pencil } from 'lucide-react';
+import { Trash2, X, Pencil, Lock, ListOrdered, Repeat } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { type Group, type GroupCreateRequest, type GroupUpdateRequest, useDeleteGroup, useUpdateGroup } from '@/api/group';
 import { useTranslations } from 'use-intl';
@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { CopyIconButton } from '@/components/common/CopyButton';
 import { IconButton } from '@/components/common/IconButton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import type { SelectedMember } from './ItemList';
 import { MemberList } from './ItemList';
 import { GroupEditor } from './Editor';
@@ -56,6 +57,60 @@ function EditDialogContent({ group, displayMembers, now, isSubmitting, onSubmit 
     );
 }
 
+// RouteModeBar 复用编辑器与匹配规则面板的眉栏语言，在成员列表顶部展示路由模式与凭据调度策略；悬停可查看完整说明。
+function RouteModeBar({ mode, keyStrategy }: { mode: Group['mode']; keyStrategy: Group['key_strategy'] }) {
+    const t = useTranslations('group.form');
+    const failover = mode === 'failover';
+    const roundRobin = keyStrategy === 'round_robin';
+    return (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/40 bg-muted/50 px-2.5 py-1.5 text-[11px] leading-none">
+            <Tooltip>
+                <TooltipTrigger asChild>
+                    <span
+                        tabIndex={0}
+                        className={cn(
+                            'inline-flex min-w-0 items-center gap-1.5 rounded font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                            failover ? 'text-primary' : 'text-foreground/80'
+                        )}
+                    >
+                        {failover ? (
+                            <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-0.5">
+                                <span className="size-1.5 rounded-full bg-primary" />
+                                <span className="h-px w-1.5 bg-primary/40" />
+                                <span className="size-1.5 rounded-full bg-primary/35" />
+                                <span className="h-px w-1.5 bg-primary/40" />
+                                <span className="size-1.5 rounded-full bg-primary/20" />
+                            </span>
+                        ) : (
+                            <Lock aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="truncate">{t(failover ? 'failover' : 'manual')}</span>
+                    </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" sideOffset={10} className="max-w-64 break-words">
+                    {t('modeHint')}
+                </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+                <TooltipTrigger asChild>
+                    <span
+                        tabIndex={0}
+                        className="inline-flex shrink-0 items-center gap-1 rounded text-[10.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    >
+                        {roundRobin ? <Repeat aria-hidden="true" className="size-3" /> : <ListOrdered aria-hidden="true" className="size-3" />}
+                        <span>{t(roundRobin ? 'roundRobin' : 'priority')}</span>
+                    </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" sideOffset={10} className="max-w-64 break-words">
+                    {t('keyStrategyHint')}
+                </TooltipContent>
+            </Tooltip>
+        </div>
+    );
+}
+
+// GroupCard 渲染分组卡片：头部保持纯净对齐，成员容器眉栏展示路由模式与凭据调度策略。
 export const GroupCard = memo(function GroupCard({ group, now }: { group: Group; now: number }) {
     const t = useTranslations('group');
     const updateGroup = useUpdateGroup();
@@ -160,7 +215,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
 
     return (
         <article className="flex flex-col rounded-3xl border border-border bg-card text-card-foreground p-4">
-            <header className="flex items-start justify-between mb-3 relative overflow-visible rounded-xl -mx-1 px-1 -my-1 py-1">
+            <header className="flex items-center justify-between mb-3 relative overflow-visible rounded-xl -mx-1 px-1 -my-1 py-1">
                 <div className="relative flex-1 mr-2 min-w-0 group/title">
                     <Tooltip>
                         <TooltipTrigger asChild>
@@ -184,7 +239,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                         <MorphingDialogContainer>
                             <MorphingDialogContent
                                 dismissOnClickOutside={false}
-                                className="relative w-[min(calc(100vw-2rem),48rem)] h-[min(calc(100vh-4rem),40rem)] bg-card text-card-foreground px-6 py-4 rounded-3xl flex flex-col overflow-hidden"
+                                className="relative w-[min(calc(100vw-2rem),56rem)] h-[min(calc(100vh-3rem),45rem)] bg-card text-card-foreground px-6 py-4 rounded-3xl flex flex-col overflow-hidden"
                             >
                                 <EditDialogContent
                                     group={group}
@@ -230,18 +285,21 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                 </AnimatePresence>
             </header>
 
-            <section className="rounded-xl border border-border/50 bg-muted/30 overflow-hidden relative h-101">
-                <MemberList
-                    members={pendingOrder ?? displayMembers}
-                    onReorder={submitOrder}
-                    onRemove={handleRemoveMember}
-                    onRemoveNode={handleRemoveNode}
-                    onActivateNode={group.mode === 'manual' ? handleActivateNode : undefined}
-                    group={group}
-                    now={now}
-                    autoScrollOnAdd={false}
-                    layoutScope={`card-${group.id}`}
-                />
+            <section className="flex flex-col rounded-xl border border-border/50 bg-muted/30 overflow-hidden relative h-101">
+                <RouteModeBar mode={group.mode} keyStrategy={group.key_strategy} />
+                <div className="flex-1 min-h-0">
+                    <MemberList
+                        members={pendingOrder ?? displayMembers}
+                        onReorder={submitOrder}
+                        onRemove={handleRemoveMember}
+                        onRemoveNode={handleRemoveNode}
+                        onActivateNode={group.mode === 'manual' ? handleActivateNode : undefined}
+                        group={group}
+                        now={now}
+                        autoScrollOnAdd={false}
+                        layoutScope={`card-${group.id}`}
+                    />
+                </div>
             </section>
         </article >
     );

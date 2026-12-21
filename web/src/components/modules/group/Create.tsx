@@ -13,7 +13,7 @@ export function CreateDialogContent() {
     const t = useTranslations('group');
 
     return (
-        <div className="flex h-[min(calc(100vh-5rem),42rem)] w-[min(calc(100vw-4rem),50rem)] min-h-0 flex-col">
+        <div className="flex h-[min(calc(100vh-5rem),43rem)] w-[min(calc(100vw-5rem),53rem)] min-h-0 flex-col">
             <MorphingDialogDescription className="flex-1 min-h-0 overflow-hidden">
                 <GroupEditor
                     submitText={t('create.submit')}
