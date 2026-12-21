@@ -151,6 +151,10 @@ export function useImportDB() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['channels'] });
             queryClient.invalidateQueries({ queryKey: ['groups'] });
+            queryClient.invalidateQueries({ queryKey: ['settings'] });
+            queryClient.invalidateQueries({ queryKey: ['models'] });
+            queryClient.invalidateQueries({ queryKey: ['apikeys'] });
+            queryClient.invalidateQueries({ queryKey: ['stats'] });
         },
     });
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bestruirui/octopus/internal/db"
@@ -14,8 +15,12 @@ import (
 
 // 渠道拆分为渠道, 凭据, 模型与渠道授权后导出结构变化, 版本随之递增;
 // 版本 5 起 api_keys.supported_models 由逗号分隔字符串改为 JSON 数组;
-// 版本 6 起协议位由渠道模型持有, 渠道授权只保留模型与凭据的可用关系。
-const dbDumpVersion = 6
+// 版本 6 起协议位由渠道模型持有, 渠道授权只保留模型与凭据的可用关系;
+// 版本 7 起包含人工授权排除记录 channel_grant_exclusions, 同时兼容导入版本 6 备份。
+const (
+	minSupportedDumpVersion = 6
+	dbDumpVersion           = 7
+)
 
 // DBExportAll 导出完整数据库内容，包括所有统计数据。
 func DBExportAll(ctx context.Context) (*model.DBDump, error) {
@@ -42,6 +47,9 @@ func DBExportAll(ctx context.Context) (*model.DBDump, error) {
 	}
 	if err := conn.Find(&d.ChannelGrants).Error; err != nil {
 		return nil, fmt.Errorf("export channel_grants: %w", err)
+	}
+	if err := conn.Find(&d.ChannelGrantExclusions).Error; err != nil {
+		return nil, fmt.Errorf("export channel_grant_exclusions: %w", err)
 	}
 	if err := conn.Find(&d.GroupItems).Error; err != nil {
 		return nil, fmt.Errorf("export group_items: %w", err)
@@ -79,37 +87,60 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 		return nil, fmt.Errorf("empty dump")
 	}
 
-	if dump.Version != 0 && dump.Version != dbDumpVersion {
+	if dump.Version != 0 && (dump.Version < minSupportedDumpVersion || dump.Version > dbDumpVersion) {
 		return nil, fmt.Errorf("unsupported dump version: %d", dump.Version)
 	}
 
-	// 导入也是写入边界, 渠道配置须与接口提交走同一套规范化: 手改过的备份文件同样可能带空白,
-	// 空串或缺省字段, 不在此收敛则读侧要为每个字段各自兜底。
-	for i := range dump.Channels {
-		config, err := normalizeChannelConfig(dump.Channels[i].ChannelConfig)
+	// 导入也是写入边界, 渠道配置、凭据、模型、分组规则与系统设置须与接口提交走同一套规范化与校验。
+	channels := slices.Clone(dump.Channels)
+	for i := range channels {
+		config, err := normalizeChannelConfig(channels[i].ChannelConfig)
 		if err != nil {
-			return nil, fmt.Errorf("import channel %d: %w", dump.Channels[i].ID, err)
+			return nil, fmt.Errorf("import channel %d: %w", channels[i].ID, err)
 		}
-		dump.Channels[i].ChannelConfig = config
-		if dump.Channels[i].Revision == 0 {
-			dump.Channels[i].Revision = 1
-		}
-	}
-	declaredProtocols := make(map[int]model.Protocol, len(dump.Channels))
-	for _, channel := range dump.Channels {
-		if channel.Protocols != 0 {
-			declaredProtocols[channel.ID] = channel.Protocols
+		channels[i].ChannelConfig = config
+		if channels[i].Revision == 0 {
+			channels[i].Revision = 1
 		}
 	}
-	for i := range dump.ChannelModels {
-		if declared := declaredProtocols[dump.ChannelModels[i].ChannelID]; declared != 0 {
-			dump.ChannelModels[i].Protocols = declared
+
+	channelKeys := slices.Clone(dump.ChannelKeys)
+	for i := range channelKeys {
+		channelKeys[i].Name = strings.TrimSpace(channelKeys[i].Name)
+		if channelKeys[i].Name == "" {
+			return nil, fmt.Errorf("import channel key %d: name is required", channelKeys[i].ID)
+		}
+		channelKeys[i].Key = strings.TrimSpace(channelKeys[i].Key)
+	}
+
+	channelModels := slices.Clone(dump.ChannelModels)
+	for i := range channelModels {
+		channelModels[i].Name = strings.TrimSpace(channelModels[i].Name)
+		if channelModels[i].Name == "" {
+			return nil, fmt.Errorf("import channel model %d: name is required", channelModels[i].ID)
+		}
+		if channelModels[i].Protocols&^definedProtocols != 0 {
+			return nil, fmt.Errorf("import channel model %d: protocols %d contains undefined bits", channelModels[i].ID, channelModels[i].Protocols)
 		}
 	}
-	for i := range dump.Groups {
-		group := &dump.Groups[i]
+
+	exclusions := make([]model.ChannelGrantExclusion, 0, len(dump.ChannelGrantExclusions))
+	for _, exclusion := range dump.ChannelGrantExclusions {
+		exclusion.ModelName = strings.TrimSpace(exclusion.ModelName)
+		if exclusion.ChannelID <= 0 || exclusion.ChannelKeyID <= 0 || exclusion.ModelName == "" {
+			continue
+		}
+		// 清除源库自增主键, 统一按 (channel_id, channel_key_id, model_name) 唯一索引增量合并。
+		exclusion.ID = 0
+		exclusions = append(exclusions, exclusion)
+	}
+
+	groups := slices.Clone(dump.Groups)
+	for i := range groups {
+		group := &groups[i]
 		group.MatchRules = groupMatchRules(group.MatchRules, group.MatchRegex)
 		group.MatchRegex = ""
+		model.NormalizeGroupRelayConfig(&group.RelayConfig)
 		for index, rule := range group.MatchRules {
 			if _, err := compileGroupRule(rule); err != nil {
 				return nil, fmt.Errorf("import group %d rule %d: %w", group.ID, index+1, err)
@@ -117,19 +148,36 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 		}
 	}
 
+	settings := slices.Clone(dump.Settings)
+	for i := range settings {
+		if err := settings[i].Validate(); err != nil {
+			return nil, fmt.Errorf("import setting %q: %w", settings[i].Key, err)
+		}
+	}
+
 	conn := db.GetDB().WithContext(ctx)
 	res := &model.DBImportResult{RowsAffected: map[string]int64{}}
 	err := conn.Transaction(func(tx *gorm.DB) error {
+		// 先记录导入前已存在的渠道 ID, 用于后续按目标库最终生效配置规范化模型并推进版本号。
+		var existingChannelIDs []int
+		if err := tx.Model(&model.Channel{}).Pluck("id", &existingChannelIDs).Error; err != nil {
+			return fmt.Errorf("load existing channels: %w", err)
+		}
+		existingChannelSet := make(map[int]bool, len(existingChannelIDs))
+		for _, id := range existingChannelIDs {
+			existingChannelSet[id] = true
+		}
+
 		// GORM 创建时会用默认值 true 覆盖 false，保留备份中的原值用于恢复禁用状态。
-		if n, err := createDoNothing(tx, slices.Clone(dump.Channels)); err != nil {
+		if n, err := createDoNothing(tx, slices.Clone(channels)); err != nil {
 			return fmt.Errorf("import channels: %w", err)
 		} else {
 			res.RowsAffected["channels"] = n
 		}
-		// 渠道按主键冲突跳过, 统计需单独覆盖; 凭据与模型走整行覆盖, 统计随行一并导入。
-		for _, channel := range dump.Channels {
+		// 渠道按主键冲突跳过, 仅覆盖统计与新建渠道的禁用状态; 绝不回退目标库已有的 revision。
+		for _, channel := range channels {
 			fields := []string{"input_token", "output_token", "input_cost", "output_cost", "wait_time", "request_success", "request_failed"}
-			if _, exists := channelCache.Get(channel.ID); !exists && !channel.Enabled {
+			if !existingChannelSet[channel.ID] && !channel.Enabled {
 				fields = append(fields, "enabled")
 			}
 			if err := tx.Model(&model.Channel{}).
@@ -139,18 +187,37 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 				return fmt.Errorf("import channel stats: %w", err)
 			}
 		}
-		if n, err := createDoNothing(tx, dump.Groups); err != nil {
+
+		// 读取目标库最终生效的渠道协议声明, 按最终生效配置规范化导入的模型协议,
+		// 避免主键冲突保留目标库渠道声明而模型被旧备份协议覆盖导致声明与转发冲突。
+		var effectiveChannels []model.Channel
+		if err := tx.Select("id, protocols").Find(&effectiveChannels).Error; err != nil {
+			return fmt.Errorf("load effective channels: %w", err)
+		}
+		effectiveDeclared := make(map[int]model.Protocol, len(effectiveChannels))
+		for _, channel := range effectiveChannels {
+			if channel.Protocols != 0 {
+				effectiveDeclared[channel.ID] = channel.Protocols
+			}
+		}
+		for i := range channelModels {
+			if declared := effectiveDeclared[channelModels[i].ChannelID]; declared != 0 {
+				channelModels[i].Protocols = declared
+			}
+		}
+
+		if n, err := createDoNothing(tx, groups); err != nil {
 			return fmt.Errorf("import groups: %w", err)
 		} else {
 			res.RowsAffected["groups"] = n
 		}
-		if n, err := createUpsertAll(tx, slices.Clone(dump.ChannelKeys), []clause.Column{{Name: "id"}}); err != nil {
+		if n, err := createUpsertAll(tx, slices.Clone(channelKeys), []clause.Column{{Name: "id"}}); err != nil {
 			return fmt.Errorf("import channel_keys: %w", err)
 		} else {
 			res.RowsAffected["channel_keys"] = n
 		}
 		var disabledKeys []int
-		for _, key := range dump.ChannelKeys {
+		for _, key := range channelKeys {
 			if !key.Enabled {
 				disabledKeys = append(disabledKeys, key.ID)
 			}
@@ -160,17 +227,135 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 				return fmt.Errorf("restore disabled channel keys: %w", err)
 			}
 		}
-		if n, err := createUpsertAll(tx, dump.ChannelModels, []clause.Column{{Name: "id"}}); err != nil {
+		if n, err := createUpsertAll(tx, channelModels, []clause.Column{{Name: "id"}}); err != nil {
 			return fmt.Errorf("import channel_models: %w", err)
 		} else {
 			res.RowsAffected["channel_models"] = n
 		}
-		if n, err := createUpsertAll(tx, dump.ChannelGrants, []clause.Column{{Name: "id"}}); err != nil {
+
+		type exclusionKey struct {
+			channelID int
+			keyID     int
+			modelName string
+		}
+		var effectiveModels []model.ChannelModel
+		if err := tx.Select("id, channel_id, name").Find(&effectiveModels).Error; err != nil {
+			return fmt.Errorf("load effective channel models: %w", err)
+		}
+		modelMetaByID := make(map[int]model.ChannelModel, len(effectiveModels))
+		for _, channelModel := range effectiveModels {
+			modelMetaByID[channelModel.ID] = channelModel
+		}
+
+		// 增量导入保留目标库已生效的授权, 避免旧备份中的排除记录覆盖本地已恢复的授权且破坏互斥约束。
+		var existingGrants []model.ChannelGrant
+		if len(exclusions) > 0 {
+			if err := tx.Select("channel_model_id, channel_key_id").Find(&existingGrants).Error; err != nil {
+				return fmt.Errorf("load existing channel grants: %w", err)
+			}
+		}
+		existingGrantSet := make(map[exclusionKey]struct{}, len(existingGrants))
+		for _, grant := range existingGrants {
+			if meta, ok := modelMetaByID[grant.ChannelModelID]; ok {
+				existingGrantSet[exclusionKey{channelID: meta.ChannelID, keyID: grant.ChannelKeyID, modelName: meta.Name}] = struct{}{}
+			}
+		}
+		filteredExclusions := make([]model.ChannelGrantExclusion, 0, len(exclusions))
+		for _, exclusion := range exclusions {
+			if _, granted := existingGrantSet[exclusionKey{
+				channelID: exclusion.ChannelID,
+				keyID:     exclusion.ChannelKeyID,
+				modelName: exclusion.ModelName,
+			}]; granted {
+				continue
+			}
+			filteredExclusions = append(filteredExclusions, exclusion)
+		}
+
+		// 先合并人工授权排除记录, 再过滤待导入的历史授权, 确保本地及备份中的人工排除优先于历史授权。
+		if n, err := createDoNothing(tx, filteredExclusions); err != nil {
+			return fmt.Errorf("import channel_grant_exclusions: %w", err)
+		} else if len(filteredExclusions) > 0 {
+			res.RowsAffected["channel_grant_exclusions"] = n
+		}
+
+		var effectiveExclusions []model.ChannelGrantExclusion
+		if err := tx.Find(&effectiveExclusions).Error; err != nil {
+			return fmt.Errorf("load effective channel grant exclusions: %w", err)
+		}
+		excludedSet := make(map[exclusionKey]struct{}, len(effectiveExclusions))
+		for _, item := range effectiveExclusions {
+			excludedSet[exclusionKey{channelID: item.ChannelID, keyID: item.ChannelKeyID, modelName: item.ModelName}] = struct{}{}
+		}
+
+		filteredGrants := make([]model.ChannelGrant, 0, len(dump.ChannelGrants))
+		touchedExistingChannels := make(map[int]bool)
+		for _, key := range channelKeys {
+			if existingChannelSet[key.ChannelID] {
+				touchedExistingChannels[key.ChannelID] = true
+			}
+		}
+		for _, channelModel := range channelModels {
+			if existingChannelSet[channelModel.ChannelID] {
+				touchedExistingChannels[channelModel.ChannelID] = true
+			}
+		}
+		for _, exclusion := range filteredExclusions {
+			if existingChannelSet[exclusion.ChannelID] {
+				touchedExistingChannels[exclusion.ChannelID] = true
+			}
+		}
+		for _, grant := range dump.ChannelGrants {
+			meta, ok := modelMetaByID[grant.ChannelModelID]
+			if ok {
+				if existingChannelSet[meta.ChannelID] {
+					touchedExistingChannels[meta.ChannelID] = true
+				}
+				if _, excluded := excludedSet[exclusionKey{channelID: meta.ChannelID, keyID: grant.ChannelKeyID, modelName: meta.Name}]; excluded {
+					continue
+				}
+			}
+			filteredGrants = append(filteredGrants, grant)
+		}
+
+		if n, err := createUpsertAll(tx, filteredGrants, []clause.Column{{Name: "id"}}); err != nil {
 			return fmt.Errorf("import channel_grants: %w", err)
 		} else {
 			res.RowsAffected["channel_grants"] = n
 		}
-		if n, err := createDoNothing(tx, dump.GroupItems); err != nil {
+
+		// 若增量导入修改了已有渠道的凭据、模型、授权或排除记录, 推进其 revision 防止过期表单覆写。
+		if len(touchedExistingChannels) > 0 {
+			touchedIDs := make([]int, 0, len(touchedExistingChannels))
+			for id := range touchedExistingChannels {
+				touchedIDs = append(touchedIDs, id)
+			}
+			for ids := range slices.Chunk(touchedIDs, batchSize) {
+				if err := tx.Model(&model.Channel{}).Where("id IN ?", ids).
+					UpdateColumn("revision", gorm.Expr("revision + 1")).Error; err != nil {
+					return fmt.Errorf("bump imported channel revisions: %w", err)
+				}
+			}
+		}
+
+		// 过滤指向已被人工排除而跳过导入的授权的 group_items, 避免外键失败。
+		var validGrantIDs []int
+		if len(dump.GroupItems) > 0 {
+			if err := tx.Model(&model.ChannelGrant{}).Pluck("id", &validGrantIDs).Error; err != nil {
+				return fmt.Errorf("load effective channel grants: %w", err)
+			}
+		}
+		validGrantSet := make(map[int]bool, len(validGrantIDs))
+		for _, id := range validGrantIDs {
+			validGrantSet[id] = true
+		}
+		filteredGroupItems := make([]model.GroupItem, 0, len(dump.GroupItems))
+		for _, item := range dump.GroupItems {
+			if validGrantSet[item.ChannelGrantID] {
+				filteredGroupItems = append(filteredGroupItems, item)
+			}
+		}
+		if n, err := createDoNothing(tx, filteredGroupItems); err != nil {
 			return fmt.Errorf("import group_items: %w", err)
 		} else {
 			res.RowsAffected["group_items"] = n
@@ -185,7 +370,7 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 		} else {
 			res.RowsAffected["api_keys"] = n
 		}
-		if n, err := createUpsertSettings(tx, dump.Settings); err != nil {
+		if n, err := createUpsertSettings(tx, settings); err != nil {
 			return fmt.Errorf("import settings: %w", err)
 		} else {
 			res.RowsAffected["settings"] = n

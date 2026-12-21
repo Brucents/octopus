@@ -8,10 +8,11 @@ type DBDump struct {
 	Version    int       `json:"version"`
 	ExportedAt time.Time `json:"exported_at"`
 
-	Channels      []Channel      `json:"channels,omitempty"`       // 渠道数据。
-	ChannelKeys   []ChannelKey   `json:"channel_keys,omitempty"`   // 渠道凭据数据。
-	ChannelModels []ChannelModel `json:"channel_models,omitempty"` // 渠道模型数据。
-	ChannelGrants []ChannelGrant `json:"channel_grants,omitempty"` // 渠道授权数据, 含统计。
+	Channels               []Channel               `json:"channels,omitempty"`                 // 渠道数据。
+	ChannelKeys            []ChannelKey            `json:"channel_keys,omitempty"`             // 渠道凭据数据。
+	ChannelModels          []ChannelModel          `json:"channel_models,omitempty"`           // 渠道模型数据。
+	ChannelGrants          []ChannelGrant          `json:"channel_grants,omitempty"`           // 渠道授权数据, 含统计。
+	ChannelGrantExclusions []ChannelGrantExclusion `json:"channel_grant_exclusions,omitempty"` // 人工取消的渠道授权排除记录。
 	Groups        []Group        `json:"groups,omitempty"`         // 分组数据。
 	GroupItems    []GroupItem    `json:"group_items,omitempty"`    // 分组成员数据。
 	LLMInfos      []LLMInfo      `json:"llm_infos,omitempty"`      // 模型价格数据。

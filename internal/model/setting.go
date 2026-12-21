@@ -37,10 +37,22 @@ func DefaultSettings() []Setting {
 
 func (s *Setting) Validate() error {
 	switch s.Key {
+	case SettingKeyStatsSaveInterval:
+		minutes, err := strconv.Atoi(s.Value)
+		if err != nil {
+			return fmt.Errorf("stats save interval must be an integer")
+		}
+		if minutes < 0 {
+			return fmt.Errorf("stats save interval must not be negative")
+		}
+		return nil
 	case SettingKeyModelInfoUpdateInterval:
-		_, err := strconv.Atoi(s.Value)
+		hours, err := strconv.Atoi(s.Value)
 		if err != nil {
 			return fmt.Errorf("model info update interval must be an integer")
+		}
+		if hours < 0 {
+			return fmt.Errorf("model info update interval must not be negative")
 		}
 		return nil
 	case SettingKeyModelRefreshInterval:

@@ -2,9 +2,9 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -64,15 +64,45 @@ func setSetting(c *gin.Context) {
 		return
 	}
 	switch setting.Key {
-	case model.SettingKeyModelInfoUpdateInterval, model.SettingKeyModelRefreshInterval:
-		hours, err := strconv.Atoi(setting.Value)
-		if err != nil {
+	case model.SettingKeyStatsSaveInterval, model.SettingKeyModelInfoUpdateInterval, model.SettingKeyModelRefreshInterval:
+		if err := applyRuntimeSettings(); err != nil {
 			resp.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		task.Update(string(setting.Key), time.Duration(hours)*time.Hour)
 	}
 	resp.Success(c, setting)
+}
+
+// applyRuntimeSettings 统一读取最新系统设置并同步到运行中的后台定时任务。
+// 单项设置更新与备份导入共用此入口，确保运行时调度状态与数据库保持一致。
+func applyRuntimeSettings() error {
+	priceHours, err := op.SettingGetInt(model.SettingKeyModelInfoUpdateInterval)
+	if err != nil {
+		return err
+	}
+	if priceHours < 0 {
+		return fmt.Errorf("model info update interval must not be negative")
+	}
+	task.Update(string(model.SettingKeyModelInfoUpdateInterval), time.Duration(priceHours)*time.Hour)
+
+	refreshHours, err := op.SettingGetInt(model.SettingKeyModelRefreshInterval)
+	if err != nil {
+		return err
+	}
+	if refreshHours < 0 {
+		return fmt.Errorf("model refresh interval must not be negative")
+	}
+	task.Update(string(model.SettingKeyModelRefreshInterval), time.Duration(refreshHours)*time.Hour)
+
+	statsMinutes, err := op.SettingGetInt(model.SettingKeyStatsSaveInterval)
+	if err != nil {
+		return err
+	}
+	if statsMinutes < 0 {
+		return fmt.Errorf("stats save interval must not be negative")
+	}
+	task.Update(task.TaskStatsSave, time.Duration(statsMinutes)*time.Minute)
+	return nil
 }
 
 func exportDB(c *gin.Context) {
@@ -172,6 +202,11 @@ func importDB(c *gin.Context) {
 	}
 	for channelID, ids := range resetByChannel {
 		relay.ClearChannelKeyHealth(channelID, ids...)
+	}
+
+	if err := applyRuntimeSettings(); err != nil {
+		resp.Error(c, http.StatusInternalServerError, err.Error())
+		return
 	}
 
 	publishGroupEvent(groupEvent{Name: "sources", Data: true})
