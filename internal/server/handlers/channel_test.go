@@ -265,3 +265,20 @@ func TestChannelHealthRoutesRequireAuthentication(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateChannelReturnsConflictOnStaleRevision(t *testing.T) {
+	detail := setupChannelHealthDB(t)
+	stale := *detail
+
+	detail.Name = "health-v2"
+	firstResp := callHealthHandler(t, updateChannel, http.MethodPost, "/update", "", detail)
+	if firstResp.Code != http.StatusOK {
+		t.Fatalf("first update failed: %d %s", firstResp.Code, firstResp.Body.String())
+	}
+
+	stale.Name = "health-stale"
+	conflictResp := callHealthHandler(t, updateChannel, http.MethodPost, "/update", "", stale)
+	if conflictResp.Code != http.StatusConflict {
+		t.Fatalf("stale update status = %d, want 409: %s", conflictResp.Code, conflictResp.Body.String())
+	}
+}

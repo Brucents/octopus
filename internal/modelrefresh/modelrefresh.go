@@ -28,6 +28,7 @@ var running atomic.Bool
 type refreshTarget struct {
 	channelID   int
 	channelName string
+	revision    uint64
 	config      model.ChannelConfig
 	keyID       int
 	keyName     string
@@ -35,8 +36,9 @@ type refreshTarget struct {
 }
 
 type channelRefreshResult struct {
-	config  model.ChannelConfig
-	updates []op.ChannelKeyModelUpdate
+	revision uint64
+	config   model.ChannelConfig
+	updates  []op.ChannelKeyModelUpdate
 }
 
 // RefreshAll 刷新所有渠道中已启用凭据的模型列表。
@@ -84,7 +86,7 @@ func RefreshAll(ctx context.Context) error {
 						resultsMu.Lock()
 						result := results[target.channelID]
 						if result == nil {
-							result = &channelRefreshResult{config: target.config}
+							result = &channelRefreshResult{revision: target.revision, config: target.config}
 							results[target.channelID] = result
 						}
 						result.updates = append(result.updates, op.ChannelKeyModelUpdate{
@@ -129,19 +131,20 @@ send:
 		}
 		result := results[channelID]
 		sort.Slice(result.updates, func(i, j int) bool { return result.updates[i].KeyID < result.updates[j].KeyID })
-		newModels, changed, err := op.ApplyChannelModelRefresh(ctx, channelID, result.config, result.updates)
+		newModels, changed, err := op.ApplyChannelModelRefresh(ctx, channelID, result.revision, result.config, result.updates)
 		if err != nil {
 			log.Warnf("failed to apply refreshed models for channel %d: %v", channelID, err)
 			continue
+		}
+		// 对本次成功刷新涉及的有效模型补齐缺失价格: 即使本次未新增模型, 也允许修复上次写入失败的价格记录。
+		if err := ensureModelPrices(ctx, collectPriceModels(channelID, result.updates)); err != nil {
+			log.Warnf("failed to add prices for refreshed channel models: %v", err)
 		}
 		if !changed {
 			continue
 		}
 		appliedChannels++
 		newModelCount += len(newModels)
-		if err := ensureModelPrices(ctx, newModels); err != nil {
-			log.Warnf("failed to add prices for refreshed channel models: %v", err)
-		}
 	}
 
 	log.Debugf("model refresh finished in %s: %d channels applied, %d keys succeeded, %d keys failed, %d new models",
@@ -173,6 +176,7 @@ func collectTargets() []refreshTarget {
 			targets = append(targets, refreshTarget{
 				channelID:   stat.ChannelID,
 				channelName: stat.ChannelName,
+				revision:    detail.Revision,
 				config:      detail.ChannelConfig,
 				keyID:       *key.KeyID,
 				keyName:     key.Name,
@@ -224,6 +228,38 @@ func fetchHTTPClient(config model.ChannelConfig) (*http.Client, func(), error) {
 	}
 }
 
+func collectPriceModels(channelID int, updates []op.ChannelKeyModelUpdate) []string {
+	detail, err := op.ChannelDetailGet(channelID)
+	if err != nil {
+		return nil
+	}
+	existing := make(map[string]struct{}, len(detail.Models))
+	for _, m := range detail.Models {
+		if name := strings.TrimSpace(m.Name); name != "" {
+			existing[name] = struct{}{}
+		}
+	}
+	seen := make(map[string]struct{}, len(existing))
+	names := make([]string, 0, len(existing))
+	for _, update := range updates {
+		for _, fetched := range update.Models {
+			name := strings.TrimSpace(fetched.Name)
+			if name == "" {
+				continue
+			}
+			if _, ok := existing[name]; !ok {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func ensureModelPrices(ctx context.Context, modelNames []string) error {
 	if len(modelNames) == 0 {
 		return nil
@@ -231,7 +267,10 @@ func ensureModelPrices(ctx context.Context, modelNames []string) error {
 	seen := make(map[string]struct{}, len(modelNames))
 	llmInfos := make([]model.LLMInfo, 0, len(modelNames))
 	for _, modelName := range modelNames {
-		modelName = strings.ToLower(modelName)
+		modelName = strings.ToLower(strings.TrimSpace(modelName))
+		if modelName == "" {
+			continue
+		}
 		if _, ok := seen[modelName]; ok {
 			continue
 		}

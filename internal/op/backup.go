@@ -91,6 +91,9 @@ func DBImportIncremental(ctx context.Context, dump *model.DBDump) (*model.DBImpo
 			return nil, fmt.Errorf("import channel %d: %w", dump.Channels[i].ID, err)
 		}
 		dump.Channels[i].ChannelConfig = config
+		if dump.Channels[i].Revision == 0 {
+			dump.Channels[i].Revision = 1
+		}
 	}
 	declaredProtocols := make(map[int]model.Protocol, len(dump.Channels))
 	for _, channel := range dump.Channels {

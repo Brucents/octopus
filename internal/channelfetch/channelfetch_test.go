@@ -155,3 +155,41 @@ func TestFetchRejectsUndefinedProtocolBits(t *testing.T) {
 		t.Fatal("expected error for undefined protocol bits")
 	}
 }
+
+func TestFetchNormalizesDefaultPathsAndFiltersBlankModels(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/v1/models" {
+			fmt.Fprint(w, `{"data":[{"id":""},{"id":"   "},{"id":" gpt-chat "},{"id":"gpt-chat"}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	// 仅声明 Chat 且路径留空时，应回退默认 /v1/chat/completions 并推导出 /v1/models，而非 /models。
+	config := model.ChannelConfig{
+		BaseURL:   server.URL,
+		Protocols: model.ProtocolOpenAIChatCompletion,
+	}
+	models, err := Fetch(context.Background(), server.Client(), config, "test-key", "")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if !slices.Equal(paths, []string{"/v1/models"}) {
+		t.Fatalf("probed paths = %v, want [/v1/models]", paths)
+	}
+	if len(models) != 1 || models[0].Name != "gpt-chat" || models[0].Protocols != model.ProtocolOpenAIChatCompletion {
+		t.Fatalf("models = %+v, want single trimmed gpt-chat", models)
+	}
+
+	// 缺少前导斜杠的路径应返回 RequestError。
+	badConfig := model.ChannelConfig{
+		BaseURL:                  server.URL,
+		OpenAIChatCompletionPath: "v1/chat/completions",
+	}
+	if _, err := Fetch(context.Background(), server.Client(), badConfig, "test-key", ""); err == nil {
+		t.Fatal("expected error for protocol path missing leading slash")
+	}
+}

@@ -252,6 +252,43 @@ func TestMigrateLegacyV1313UpgradeMergesGrantProtocols(t *testing.T) {
 	}
 }
 
+func TestMigrate015SeedsConservativeLegacyExclusions(t *testing.T) {
+	db := openMigrateTestSQLite(t, "legacy_exclusions_015.db")
+	if err := db.AutoMigrate(
+		&model.Channel{},
+		&model.ChannelKey{},
+		&model.ChannelModel{},
+		&model.ChannelGrant{},
+		&model.ChannelGrantExclusion{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO channels (id, revision, name, dialect, protocols, enabled, base_url) VALUES (1, 1, 'ch', 'generic', 0, 1, 'https://ch.invalid')`,
+		`INSERT INTO channel_keys (id, channel_id, name, key, enabled) VALUES (1, 1, 'k1', 'sk-1', 1), (2, 1, 'k2', 'sk-2', 1)`,
+		`INSERT INTO channel_models (id, channel_id, name, protocols) VALUES (1, 1, 'm1', 2), (2, 1, 'm2', 2)`,
+		`INSERT INTO channel_grants (id, channel_model_id, channel_key_id) VALUES (1, 1, 1), (2, 2, 1), (3, 2, 2)`,
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for run := 0; run < 2; run++ {
+		if err := migrateSeedLegacyGrantExclusions(db); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+	}
+
+	var exclusions []model.ChannelGrantExclusion
+	if err := db.Order("id ASC").Find(&exclusions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(exclusions) != 1 || exclusions[0].ChannelID != 1 || exclusions[0].ChannelKeyID != 2 || exclusions[0].ModelName != "m1" {
+		t.Fatalf("legacy exclusions = %+v, want only (channel=1, key=2, model=m1)", exclusions)
+	}
+}
+
 func TestMigrate014RepairsBrokenUpgradeAndIsIdempotent(t *testing.T) {
 	t.Run("repairs declared and leaves unrecoverable zero", func(t *testing.T) {
 		db := openMigrateTestSQLite(t, "broken_no_grant_col.db")

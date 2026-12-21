@@ -98,6 +98,7 @@ export type ChannelGrantCandidate = {
  */
 export type ChannelDetail = {
     id: number;
+    revision: number; // 配置版本号，更新时用于乐观锁校验。
     name: string;
     dialect: Dialect;
     protocols: number; // 渠道声明的上游协议位掩码；0 表示按探测结果自动决定，非 0 时渠道内所有模型统一以它为准。
@@ -158,7 +159,7 @@ export type ChannelStatsFormatted = {
 // 名称可为空：探测常发生在渠道尚未命名时，后端只要求地址非空。
 // 不带协议：后端按渠道声明的上游协议探测对应侧；未声明时同时探 OpenAI 与 Anthropic 两侧。
 export type FetchModelRequest = {
-    channel: Omit<ChannelDetail, 'id' | 'keys' | 'models' | 'grants'>;
+    channel: Omit<ChannelDetail, 'id' | 'revision' | 'keys' | 'models' | 'grants'>;
     key: string;
 };
 

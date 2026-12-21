@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, HelpCircle, Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, HelpCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslations } from 'use-intl';
 import {
@@ -9,6 +9,7 @@ import {
     useCreateChannel,
     useUpdateChannel,
 } from '@/api/channel';
+import { ApiError } from '@/api/client';
 import { CHANNEL_PRESETS, type ChannelPreset } from '@/lib/channel-presets';
 import { useMorphingDialog } from '@/components/ui/morphing-dialog';
 import { Button } from '@/components/ui/button';
@@ -38,7 +39,7 @@ export function ChannelForm({ channelId, onBack }: {
     onBack?: () => void; // 编辑态由统计视图切入, 给出返回入口; 新建态没有可返回的视图。
 }) {
     const t = useTranslations('channel.form');
-    const { data: detail, isPending, isError } = useChannelDetail(channelId);
+    const { data: detail, isPending, isError, refetch } = useChannelDetail(channelId);
 
     if (channelId === undefined) {
         return <ChannelFormFields />;
@@ -52,13 +53,27 @@ export function ChannelForm({ channelId, onBack }: {
             </div>
         );
     }
-    return <ChannelFormFields channel={detail} onBack={onBack} />;
+    return (
+        <ChannelFormFields
+            channel={detail}
+            onBack={onBack}
+            onReload={async () => {
+                const result = await refetch();
+                if (result.error) throw result.error;
+                return result.data;
+            }}
+        />
+    );
 }
 
 // ChannelFormFields 承载表单本体; 初始状态在挂载时定稿, 故必须等配置到齐后才渲染。
 // 新建从模板步骤起, 编辑跳过模板直接进连接步骤; 步骤顺序即数据依赖顺序:
 // 模板给出地址与路径 -> 拉取需要地址与凭据 -> 授权引用凭据与模型。
-function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBack?: () => void }) {
+function ChannelFormFields({ channel, onBack, onReload }: {
+    channel?: ChannelDetail;
+    onBack?: () => void;
+    onReload?: () => Promise<ChannelDetail | undefined>;
+}) {
     const t = useTranslations('channel.form');
     const locale = useSettingStore((state) => state.locale);
     const { setIsOpen } = useMorphingDialog();
@@ -66,7 +81,9 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
     const updateChannel = useUpdateChannel();
     const [state, setState] = useState<ChannelFormState>(channel ? fromChannel(channel) : emptyFormState);
     const [step, setStep] = useState<StepID>(channel ? 'connection' : 'preset');
-    const isPending = createChannel.isPending || updateChannel.isPending;
+    const [hasRevisionConflict, setHasRevisionConflict] = useState(false);
+    const [isReloading, setIsReloading] = useState(false);
+    const isPending = createChannel.isPending || updateChannel.isPending || isReloading;
     // 新建与编辑弹窗可同时存在, 控件 id 需按渠道隔离。
     const idPrefix = channel ? `channel-${channel.id}` : 'new-channel';
 
@@ -119,6 +136,22 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
         { value: Protocol.OpenAIChatCompletion | Protocol.OpenAIResponse | Protocol.AnthropicMessage, label: `${t('protocolChat')} + ${t('protocolResponse')} + ${t('protocolMessage')}` },
     ];
 
+    const reloadLatest = async () => {
+        if (!onReload || isReloading) return;
+        setIsReloading(true);
+        try {
+            const latest = await onReload();
+            if (latest) {
+                setState(fromChannel(latest));
+                setHasRevisionConflict(false);
+            }
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : t('detailFailed'));
+        } finally {
+            setIsReloading(false);
+        }
+    };
+
     // 新建与编辑都一趟完成且都提交整份配置: 授权按名称引用, 与凭据和模型在同一次请求里原子生效。
     const submit = (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -126,8 +159,18 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
         const detail = toChannelDetail(state, channel?.id ?? 0);
         if (channel) {
             updateChannel.mutate(detail, {
-                onSuccess: () => setIsOpen(false),
-                onError: (error) => toast.error(error.message),
+                onSuccess: () => {
+                    setHasRevisionConflict(false);
+                    setIsOpen(false);
+                },
+                onError: (error) => {
+                    if (error instanceof ApiError && error.status === 409) {
+                        setHasRevisionConflict(true);
+                        toast.error(t('revisionConflict'));
+                        return;
+                    }
+                    toast.error(error.message);
+                },
             });
         } else {
             createChannel.mutate(detail, {
@@ -360,6 +403,23 @@ function ChannelFormFields({ channel, onBack }: { channel?: ChannelDetail; onBac
                         </div>
                     )}
                 </div>
+
+                {hasRevisionConflict && (
+                    <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                        <span>{t('revisionConflict')}</span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isReloading}
+                            onClick={reloadLatest}
+                            className="h-7 shrink-0 gap-1.5 rounded-lg border-destructive/30 bg-background text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        >
+                            <RefreshCw className={`size-3.5 ${isReloading ? 'animate-spin' : ''}`} />
+                            {t('reloadLatest')}
+                        </Button>
+                    </div>
+                )}
 
                 <div className="shrink-0 flex justify-end gap-2 pt-4">
                     <Button

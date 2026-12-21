@@ -70,13 +70,19 @@ export function useModelProbe(enabled = true) {
                 // 名称、ID 与凭据值均须匹配。改名、删除、重新创建或替换凭据后，旧结果不能写入授权。
                 if (controller.signal.aborted || task.invalidated || !prev.keys.some((current) =>
                     current.id === key.id && current.name === key.name && current.key === key.key)) return prev;
+                const existingModels = new Set(prev.models);
                 const models = new Set(prev.models);
                 const modelProtocols = new Map(prev.modelProtocols);
                 const grants = new Set(prev.grants);
                 for (const { name, protocols } of fetched) {
+                    const existed = existingModels.has(name);
                     models.add(name);
-                    // 渠道声明了上游协议时以声明值为准，不保留旧协议位；未声明时才把探测位并入已有位。
-                    modelProtocols.set(name, state.protocols !== 0 ? protocols : (modelProtocols.get(name) ?? 0) | protocols);
+                    // 协议优先级: 渠道显式声明 > 模型已有配置 > 新增模型探测结果。
+                    if (prev.protocols !== 0) {
+                        modelProtocols.set(name, prev.protocols);
+                    } else if (!existed) {
+                        modelProtocols.set(name, protocols);
+                    }
                     grants.add(grantKey(name, key.name));
                 }
                 return { ...prev, models: [...models], modelProtocols, grants };

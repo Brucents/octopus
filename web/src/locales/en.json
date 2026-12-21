@@ -590,6 +590,8 @@
             "keysRequiredFirst": "Add a credential first",
             "detailLoading": "Loading channel configuration",
             "detailFailed": "Failed to load channel configuration",
+            "revisionConflict": "Channel configuration has changed. Reload the latest configuration before saving.",
+            "reloadLatest": "Load latest",
             "grantExpandAll": "Expand all",
             "grantCollapseAll": "Collapse all",
             "modelAdd": "Add",

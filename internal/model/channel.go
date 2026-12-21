@@ -1,7 +1,19 @@
 package model
 
+import (
+	"fmt"
+	"strings"
+)
+
 // 渠道支持的上游线协议, 以位掩码存储, 一条渠道授权可同时支持多个协议。
 type Protocol uint8
+
+// 各上游线协议的默认请求路径。
+const (
+	DefaultOpenAIChatCompletionPath = "/v1/chat/completions"
+	DefaultOpenAIResponsePath       = "/v1/responses"
+	DefaultAnthropicMessagePath     = "/v1/messages"
+)
 
 // 协议位从 1 << 1 开始, 1 << 0 保留待用; 位值会落库并与前端交互, 不可再变更。
 const (
@@ -43,7 +55,8 @@ type ChannelConfig struct {
 
 // 单个上游渠道的共享配置; 路径按协议分别配置, 凭据由 ChannelKey 提供。
 type Channel struct {
-	ID            int            `json:"id" gorm:"primaryKey"` // 渠道主键。
+	ID            int            `json:"id" gorm:"primaryKey"`                 // 渠道主键。
+	Revision      uint64         `json:"revision" gorm:"not null;default:1"`   // 配置版本号, 用于编辑与定时刷新之间的乐观锁校验。
 	ChannelConfig                // 可编辑配置, 平铺为 channels 的各列。
 	Keys          []ChannelKey   `json:"-" gorm:"foreignKey:ChannelID;constraint:OnDelete:CASCADE"` // 渠道下的上游凭据; 不出 JSON, 读取走 ChannelDetail。
 	Models        []ChannelModel `json:"-" gorm:"foreignKey:ChannelID;constraint:OnDelete:CASCADE"` // 渠道提供的模型; 不出 JSON, 读取走 ChannelDetail。
@@ -89,12 +102,25 @@ type ChannelGrant struct {
 	Protocols Protocol `json:"-" gorm:"-"`
 }
 
+// ChannelGrantExclusion 记录管理员手动取消的 (凭据, 模型) 授权组合。
+// 定时刷新自动补齐授权时跳过这些记录; 重新勾选授权时删除对应记录。
+// 使用稳定的凭据 ID 与模型名称, 凭据改名或模型删除后重新发现时排除关系仍有效。
+type ChannelGrantExclusion struct {
+	ID           int         `json:"id" gorm:"primaryKey"`
+	ChannelID    int         `json:"channel_id" gorm:"not null;index:idx_channel_grant_exclusion,unique"`
+	Channel      *Channel    `json:"-" gorm:"foreignKey:ChannelID;references:ID;constraint:OnDelete:CASCADE"`
+	ChannelKeyID int         `json:"channel_key_id" gorm:"not null;index:idx_channel_grant_exclusion,unique"`
+	ChannelKey   *ChannelKey `json:"-" gorm:"foreignKey:ChannelKeyID;references:ID;constraint:OnDelete:CASCADE"`
+	ModelName    string      `json:"model_name" gorm:"not null;index:idx_channel_grant_exclusion,unique"`
+}
+
 // 渠道读写副本: 编辑表单的完整形状, 读取与提交同构。
 // 读写同构使前端无需为提交另建一套类型, 后端也无需按字段比对增量: 表单本就一次给出完整配置。
 // 凭据带上主键以支持改名，授权仍按模型名和凭据名提交。
 // 集合字段恒为数组, 读取侧承诺不为 null。
 type ChannelDetail struct {
-	ID            int                  `json:"id"` // 渠道主键; 创建时提交 0, 由数据库分配。
+	ID            int                  `json:"id"`       // 渠道主键; 创建时提交 0, 由数据库分配。
+	Revision      uint64               `json:"revision"` // 渠道配置版本号; 创建时忽略, 更新时用于乐观锁校验。
 	ChannelConfig                      // 渠道自身的可编辑配置。
 	Keys          []ChannelKeyConfig   `json:"keys"`   // 渠道下的上游凭据。
 	Models        []ChannelModelConfig `json:"models"` // 渠道提供的上游模型及其协议。
@@ -180,4 +206,31 @@ type ChannelFetchModelRequest struct {
 type ChannelFetchModel struct {
 	Name      string   `json:"name"`      // 上游模型名称。
 	Protocols Protocol `json:"protocols"` // 由探测结果得出的协议位掩码。
+}
+
+// NormalizeChannelProtocolPaths 去掉协议路径两端空白, 留空回退到默认路径并校验前导斜杠。
+// 渠道创建/更新、手动探测、定时刷新和备份导入共用此逻辑, 避免路径留空时探测与保存后的行为分叉。
+func NormalizeChannelProtocolPaths(config *ChannelConfig) error {
+	var err error
+	if config.OpenAIChatCompletionPath, err = normalizeProtocolPath(config.OpenAIChatCompletionPath, DefaultOpenAIChatCompletionPath); err != nil {
+		return err
+	}
+	if config.OpenAIResponsePath, err = normalizeProtocolPath(config.OpenAIResponsePath, DefaultOpenAIResponsePath); err != nil {
+		return err
+	}
+	if config.AnthropicMessagePath, err = normalizeProtocolPath(config.AnthropicMessagePath, DefaultAnthropicMessagePath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func normalizeProtocolPath(value, fallback string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback, nil
+	}
+	if !strings.HasPrefix(value, "/") {
+		return value, fmt.Errorf("channel path %q must start with /", value)
+	}
+	return value, nil
 }

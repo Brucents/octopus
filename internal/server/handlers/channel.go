@@ -164,7 +164,14 @@ func updateChannel(c *gin.Context) {
 	previousKeys := op.ChannelKeysByChannel(req.ID)
 	channel, err := op.ChannelUpdate(&req, c.Request.Context())
 	if err != nil {
-		resp.Error(c, http.StatusInternalServerError, err.Error())
+		switch {
+		case errors.Is(err, op.ErrChannelRevisionConflict):
+			resp.Error(c, http.StatusConflict, err.Error())
+		case errors.Is(err, op.ErrChannelNotFound):
+			resp.Error(c, http.StatusNotFound, err.Error())
+		default:
+			resp.Error(c, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	currentKeys := make(map[int]string)
@@ -202,6 +209,10 @@ func enableChannel(c *gin.Context) {
 		return
 	}
 	if err := op.ChannelEnabled(request.ID, request.Enabled, c.Request.Context()); err != nil {
+		if errors.Is(err, op.ErrChannelNotFound) {
+			resp.Error(c, http.StatusNotFound, err.Error())
+			return
+		}
 		resp.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}

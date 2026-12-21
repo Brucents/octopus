@@ -590,6 +590,8 @@
             "keysRequiredFirst": "請先新增憑證",
             "detailLoading": "正在載入通道設定",
             "detailFailed": "通道設定載入失敗",
+            "revisionConflict": "通道設定已發生變更，請載入最新設定後重新儲存",
+            "reloadLatest": "載入最新設定",
             "grantExpandAll": "全部展開",
             "grantCollapseAll": "全部折疊",
             "modelAdd": "新增",

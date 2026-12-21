@@ -590,6 +590,8 @@
             "keysRequiredFirst": "请先添加凭据",
             "detailLoading": "正在加载渠道配置",
             "detailFailed": "渠道配置加载失败",
+            "revisionConflict": "渠道配置已发生变化，请加载最新配置后重新保存",
+            "reloadLatest": "加载最新配置",
             "grantExpandAll": "全部展开",
             "grantCollapseAll": "全部折叠",
             "modelAdd": "添加",

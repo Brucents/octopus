@@ -41,6 +41,9 @@ func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig,
 	if target.BaseURL == "" {
 		return nil, &RequestError{Err: fmt.Errorf("channel base url is required")}
 	}
+	if err := model.NormalizeChannelProtocolPaths(&target); err != nil {
+		return nil, &RequestError{Err: err}
+	}
 
 	allProtocols := model.ProtocolOpenAIChatCompletion | model.ProtocolOpenAIResponse | model.ProtocolAnthropicMessage
 	if target.Protocols&^allProtocols != 0 {
@@ -146,7 +149,11 @@ func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig,
 	// 先并入 OpenAI 再并入 Anthropic, 顺序写死而不用 map 遍历, 否则界面上的模型排列会随每次刷新变化。
 	protocolsByModel := make(map[string]model.Protocol, len(openaiModels)+len(anthropicModels))
 	order := make([]string, 0, len(openaiModels)+len(anthropicModels))
-	for _, name := range openaiModels {
+	for _, rawName := range openaiModels {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
 		matched, err := matches(name)
 		if err != nil {
 			return nil, &RequestError{Err: err}
@@ -159,7 +166,11 @@ func Fetch(ctx context.Context, client *http.Client, config model.ChannelConfig,
 		}
 		protocolsByModel[name] |= openaiProtocol
 	}
-	for _, name := range anthropicModels {
+	for _, rawName := range anthropicModels {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
 		matched, err := matches(name)
 		if err != nil {
 			return nil, &RequestError{Err: err}

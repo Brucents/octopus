@@ -3,6 +3,7 @@ import type { ChannelDetail } from '@/api/channel';
 // ChannelFormState 是渠道表单的全部可编辑内容。
 // 保留已有凭据的主键；模型持有协议位，授权只表达模型与凭据的可用关系。
 export type ChannelFormState = {
+    revision: number;
     name: string;
     dialect: ChannelDetail['dialect'];
     protocols: number; // 渠道声明的上游协议位掩码；0 表示自动探测。
@@ -31,6 +32,7 @@ export function grantKey(modelName: string, keyName: string) {
 export const channelFormHeight = 'h-[min(35rem,calc(100vh-10rem))]';
 
 export const emptyFormState: ChannelFormState = {
+    revision: 0,
     name: '',
     dialect: 'generic',
     protocols: 0,
@@ -53,6 +55,7 @@ export const emptyFormState: ChannelFormState = {
 // fromChannel 把渠道完整配置还原为表单状态; 授权读写都按名称, 直接建索引即可。
 export function fromChannel(channel: ChannelDetail): ChannelFormState {
     return {
+        revision: channel.revision ?? 0,
         name: channel.name,
         dialect: channel.dialect,
         protocols: channel.protocols,
@@ -100,6 +103,7 @@ export function toChannelDetail(state: ChannelFormState, id: number): ChannelDet
     return {
         ...toChannelConfig(state),
         id,
+        revision: state.revision,
         keys: state.keys.map((item) => ({ ...item, name: item.name.trim(), key: item.key.trim() })),
         models: state.models.map((name) => ({ name, protocols: state.modelProtocols.get(name) ?? 0 })),
         grants: [...state.grants].map((mapKey) => {
