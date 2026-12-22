@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Clock, DatabaseBackup, DollarSign, RefreshCw } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -16,20 +16,15 @@ export function SettingLLMPrice() {
     const rebuildPrice = useRebuildModelPrice();
     const { data: lastUpdateTime } = useLastUpdateTime();
 
-    const [updateInterval, setUpdateInterval] = useState('');
+    const [intervalDraft, setIntervalDraft] = useState<string | undefined>(undefined);
+    const [confirmedInterval, setConfirmedInterval] = useState('');
+    const [isSavingInterval, setIsSavingInterval] = useState(false);
     const [confirmRebuild, setConfirmRebuild] = useState(false);
     const [rebuildCountdown, setRebuildCountdown] = useState(0);
-    const initialUpdateInterval = useRef('');
 
-    useEffect(() => {
-        if (settings) {
-            const interval = settings.find(s => s.key === SettingKey.ModelInfoUpdateInterval);
-            if (interval) {
-                queueMicrotask(() => setUpdateInterval(interval.value));
-                initialUpdateInterval.current = interval.value;
-            }
-        }
-    }, [settings]);
+    const serverInterval = settings?.find((s) => s.key === SettingKey.ModelInfoUpdateInterval)?.value
+        ?? confirmedInterval;
+    const updateInterval = intervalDraft ?? serverInterval;
 
     useEffect(() => {
         if (!confirmRebuild || rebuildCountdown <= 0) return;
@@ -37,15 +32,30 @@ export function SettingLLMPrice() {
         return () => window.clearTimeout(timer);
     }, [confirmRebuild, rebuildCountdown]);
 
-    const handleSave = (key: string, value: string, initialValue: string) => {
-        if (value === initialValue) return;
+    const handleSave = (value: string) => {
+        if (isSavingInterval) return;
+        if (value === serverInterval) {
+            setIntervalDraft(undefined);
+            return;
+        }
 
-        setSetting.mutate({ key, value }, {
-            onSuccess: () => {
-                toast.success(t('saved'));
-                initialUpdateInterval.current = value;
+        setIsSavingInterval(true);
+        setSetting.mutate(
+            { key: SettingKey.ModelInfoUpdateInterval, value },
+            {
+                onSuccess: () => {
+                    setConfirmedInterval(value);
+                    toast.success(t('saved'));
+                    setIntervalDraft((prev) => (prev === value ? undefined : prev));
+                },
+                onError: (err) => {
+                    toast.error(err instanceof Error ? err.message : t('saveFailed'));
+                },
+                onSettled: () => {
+                    setIsSavingInterval(false);
+                },
             }
-        });
+        );
     };
 
     const handleManualUpdate = () => {
@@ -98,8 +108,15 @@ export function SettingLLMPrice() {
                 <Input
                     type="number"
                     value={updateInterval}
-                    onChange={(e) => setUpdateInterval(e.target.value)}
-                    onBlur={() => handleSave(SettingKey.ModelInfoUpdateInterval, updateInterval, initialUpdateInterval.current)}
+                    disabled={isSavingInterval}
+                    onChange={(e) => setIntervalDraft(e.target.value)}
+                    onBlur={() => handleSave(updateInterval)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSave(updateInterval);
+                        }
+                    }}
                     placeholder={t('llmPrice.updateInterval.placeholder')}
                     className="w-48 rounded-xl"
                 />
@@ -178,7 +195,7 @@ export function SettingLLMPrice() {
                                     </Button>
                                 </span>
                             </TooltipTrigger>
-                            <TooltipContent side="top" sideOffset={10} align="center" className="whitespace-pre-line text-center">
+                            <TooltipContent side="top" sideOffset={10} align="center" hideWhenDetached className="whitespace-pre-line text-center">
                                 {t('llmPrice.rebuild.description')}
                             </TooltipContent>
                         </Tooltip>

@@ -97,7 +97,18 @@
         }
     },
     "common": {
+        "loading": "加载中...",
+        "loadFailed": "加载失败，请重试",
+        "retry": "重试",
+        "empty": "暂无数据",
+        "noMatches": "没有匹配的结果",
+        "back": "返回",
+        "close": "关闭",
+        "cancel": "取消",
+        "confirm": "确认",
+        "add": "添加",
         "copy": {
+            "label": "复制",
             "success": "复制成功",
             "failed": "复制失败",
             "noContent": "无可复制内容"
@@ -188,16 +199,20 @@
             "hint": "渠道获取模型时与渠道自身的过滤表达式同时生效（AND），留空不过滤"
         },
         "saved": "已保存",
+        "saveFailed": "保存失败",
         "backup": {
             "title": "备份 / 恢复",
             "export": {
                 "button": "导出",
                 "exporting": "导出中...",
-                "success": "开始导出"
+                "success": "开始导出",
+                "failed": "导出失败"
             },
             "import": {
                 "title": "导入",
                 "button": "导入",
+                "confirm": "确认导入",
+                "hint": "将备份增量合并到当前数据库，部分已有记录与统计会被更新，未包含的数据保留；建议先导出当前备份。",
                 "importing": "导入中...",
                 "noFile": "请先选择 JSON 文件",
                 "success": "导入成功",

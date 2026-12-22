@@ -1,6 +1,7 @@
-import { TrendingUp } from 'lucide-react';
+import { Loader2, TrendingUp } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { useChannelStats } from '@/api/channel';
+import { Button } from '@/components/ui/button';
 import { useHomeViewStore, type MetricKey } from './store';
 import { MetricTabs } from './metric-tabs';
 import type { StatsMetricsFormatted } from '@/api/stats';
@@ -26,25 +27,46 @@ function RankCard({
     sortMode,
     onSortModeChange,
     hideChannelName,
+    isLoading,
+    isError,
+    onRetry,
 }: {
     title: string;
     items: RankItem[];
     sortMode: MetricKey;
     onSortModeChange: (value: MetricKey) => void;
     hideChannelName?: boolean;
+    isLoading?: boolean;
+    isError?: boolean;
+    onRetry?: () => void;
 }) {
     const t = useTranslations('home.rank');
+    const tCommon = useTranslations('common');
     const sortField = sortMode === 'cost' ? 'total_cost' : sortMode === 'count' ? 'request_count' : 'total_token';
     const ranked = [...items].sort((a, b) => b.formatted[sortField].raw - a.formatted[sortField].raw);
 
     return (
-        <div className="rounded-3xl bg-card text-card-foreground border-border border pt-2 px-4">
+        <div className="rounded-3xl bg-card text-card-foreground border-border border pt-2 pb-2 px-4">
             <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-base">{title}</h3>
                 <MetricTabs value={sortMode} onChange={onSortModeChange} />
             </div>
 
-            {ranked.length === 0 ? (
+            {isLoading ? (
+                <div role="status" className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>{tCommon('loading')}</span>
+                </div>
+            ) : isError ? (
+                <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
+                    <p className="text-xs text-destructive-text">{tCommon('loadFailed')}</p>
+                    {onRetry && (
+                        <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg text-xs" onClick={onRetry}>
+                            {tCommon('retry')}
+                        </Button>
+                    )}
+                </div>
+            ) : ranked.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
                     <TrendingUp className="w-12 h-12 mb-3 opacity-30" />
                     <p className="text-sm">{t('noData')}</p>
@@ -113,7 +135,7 @@ function RankCard({
 
 // Rank 并列渠道榜和模型榜, 两榜各自独立排序。
 export function Rank() {
-    const { data: channelStats } = useChannelStats();
+    const { data: channelStats, isLoading, isError, refetch } = useChannelStats();
     const t = useTranslations('home.rank');
     const channelSortMode = useHomeViewStore((state) => state.channelRankSortMode);
     const setChannelSortMode = useHomeViewStore((state) => state.setChannelRankSortMode);
@@ -136,6 +158,9 @@ export function Rank() {
         }))
     );
 
+    const showLoading = isLoading && !channelStats;
+    const showError = isError && !channelStats;
+
     return (
         <div className="grid grid-cols-1 @3xl/home:grid-cols-2 gap-4">
             <RankCard
@@ -144,6 +169,9 @@ export function Rank() {
                 sortMode={channelSortMode}
                 onSortModeChange={setChannelSortMode}
                 hideChannelName={isChannelNameHidden}
+                isLoading={showLoading}
+                isError={showError}
+                onRetry={() => void refetch()}
             />
             <RankCard
                 title={t('model')}
@@ -151,6 +179,9 @@ export function Rank() {
                 sortMode={modelSortMode}
                 onSortModeChange={setModelSortMode}
                 hideChannelName={isChannelNameHidden}
+                isLoading={showLoading}
+                isError={showError}
+                onRetry={() => void refetch()}
             />
         </div>
     );

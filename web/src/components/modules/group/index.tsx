@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ArrowUpAZ } from 'lucide-react';
+import { ArrowDownZA, ArrowUpAZ, Loader2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { GroupCard } from './Card';
 import { CreateDialogContent } from './Create';
@@ -8,6 +8,7 @@ import { getGroupRuntimeDeadline } from './utils';
 import { useGroupList } from '@/api/group';
 import { PageActions, usePageActionsStore } from '@/components/common/PageActions';
 import { VirtualizedGrid } from '@/components/common/VirtualizedGrid';
+import { Button } from '@/components/ui/button';
 
 // GroupActions 向稳定顶栏提供分组页面的搜索、视图选项和创建入口。
 export function GroupActions() {
@@ -25,7 +26,7 @@ export function GroupActions() {
             onSearchTermChange={(value) => setSearchTerm('group', value)}
             sortOptions={[
                 { value: 'asc', label: t('popover.nameAsc'), icon: ArrowUpAZ },
-                { value: 'desc', label: t('popover.nameDesc'), icon: ArrowUpAZ },
+                { value: 'desc', label: t('popover.nameDesc'), icon: ArrowDownZA },
             ]}
             sortValue={sortOrder}
             onSortChange={(value) => {
@@ -48,7 +49,8 @@ export function GroupActions() {
 
 // Group 渲染分组列表正文。
 export function Group() {
-    const { data: groups } = useGroupList(true, true);
+    const tCommon = useTranslations('common');
+    const { data: groups, isLoading, isError, refetch } = useGroupList(true, true);
     const runtimeNow = useRuntimeClock(groups);
     const searchTerm = usePageActionsStore((state) => state.searchTerms.group || '');
     const sortOrder = usePageActionsStore((state) => state.sortOrders.group === 'desc' ? 'desc' : 'asc');
@@ -70,6 +72,35 @@ export function Group() {
 
         return byName;
     }, [sortedGroups, searchTerm, filter]);
+
+    if (isLoading && !groups) {
+        return (
+            <div role="status" className="flex h-full items-center justify-center gap-2 pb-24 text-sm text-muted-foreground md:pb-4">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{tCommon('loading')}</span>
+            </div>
+        );
+    }
+
+    if (isError && !groups) {
+        return (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-4 pb-24 text-center md:pb-4">
+                <p className="text-sm text-destructive-text">{tCommon('loadFailed')}</p>
+                <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => void refetch()}>
+                    {tCommon('retry')}
+                </Button>
+            </div>
+        );
+    }
+
+    if (visibleGroups.length === 0) {
+        const hasFilters = searchTerm.trim().length > 0 || filter !== 'all';
+        return (
+            <div className="flex h-full items-center justify-center px-4 pb-24 text-sm text-muted-foreground md:pb-4">
+                {hasFilters && (groups?.length ?? 0) > 0 ? tCommon('noMatches') : tCommon('empty')}
+            </div>
+        );
+    }
 
     return (
         <VirtualizedGrid

@@ -97,7 +97,18 @@
         }
     },
     "common": {
+        "loading": "載入中...",
+        "loadFailed": "載入失敗，請重試",
+        "retry": "重試",
+        "empty": "暫無資料",
+        "noMatches": "沒有符合的結果",
+        "back": "返回",
+        "close": "關閉",
+        "cancel": "取消",
+        "confirm": "確認",
+        "add": "新增",
         "copy": {
+            "label": "複製",
             "success": "複製成功",
             "failed": "複製失敗",
             "noContent": "無可複製內容"
@@ -188,16 +199,20 @@
             "hint": "渠道獲取模型時與渠道自身的過濾表達式同時生效（AND），留空不過濾"
         },
         "saved": "已儲存",
+        "saveFailed": "儲存失敗",
         "backup": {
             "title": "備份 / 復原",
             "export": {
                 "button": "匯出",
                 "exporting": "匯出中...",
-                "success": "開始匯出"
+                "success": "開始匯出",
+                "failed": "匯出失敗"
             },
             "import": {
                 "title": "匯入",
                 "button": "匯入",
+                "confirm": "確認匯入",
+                "hint": "將備份增量合併至目前資料庫，部分已有記錄與統計會被更新，未包含的資料保留；建議先匯出目前備份。",
                 "importing": "匯入中...",
                 "noFile": "請先選擇 JSON 檔案",
                 "success": "匯入成功",

@@ -1,6 +1,8 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'motion/react';
+import { Loader2 } from 'lucide-react';
+import { useTranslations } from 'use-intl';
 import { useAuth } from '@/api/user';
 import {
     apiKeyDashboardStatsQueryOptions,
@@ -46,6 +48,7 @@ function InitialLoadingGate({ children }: { children: ReactNode }) {
 
 // AppContainer 根据认证状态渲染登录页、API Key 页面或普通用户应用。
 export function AppContainer() {
+    const tCommon = useTranslations('common');
     const { isAuthenticated, isAPIKeyAuth, isLoading: authLoading } = useAuth();
     const queryClient = useQueryClient();
     const authMode = isAPIKeyAuth ? 'apikey' : 'user'; // authMode 区分两种认证模式各自需要的初始 API。
@@ -88,7 +91,17 @@ export function AppContainer() {
         };
     }, [authMode, authLoading, isAPIKeyAuth, isAuthenticated, queryClient]);
 
-    if (authLoading) return null;
+    const hasInitialLoader = typeof document !== 'undefined' && document.getElementById('initial-loader') !== null;
+
+    if (authLoading) {
+        if (hasInitialLoader) return null;
+        return (
+            <div role="status" className="flex min-h-dvh items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{tCommon('loading')}</span>
+            </div>
+        );
+    }
 
     // 登录页面
     if (!isAuthenticated) {
@@ -99,7 +112,15 @@ export function AppContainer() {
         );
     }
 
-    if (!apiReady) return null;
+    if (!apiReady) {
+        if (hasInitialLoader) return null;
+        return (
+            <div role="status" className="flex min-h-dvh items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{tCommon('loading')}</span>
+            </div>
+        );
+    }
 
     // API Key 认证模式 - 显示 API Key Dashboard
     if (isAPIKeyAuth) {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 
 type Theme = 'light' | 'dark' | 'system';
 type ResolvedTheme = Exclude<Theme, 'system'>;
@@ -34,7 +34,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         return () => mediaQuery.removeEventListener('change', handleChange);
     }, []);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const root = document.documentElement;
         root.classList.toggle('dark', resolvedTheme === 'dark');
         root.style.colorScheme = resolvedTheme;

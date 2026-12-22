@@ -1,8 +1,9 @@
 import { useMemo } from 'react';
-import { ArrowUpAZ } from 'lucide-react';
+import { ArrowDownZA, ArrowUpAZ, Loader2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { useModelList } from '@/api/model';
 import { PageActions, usePageActionsStore } from '@/components/common/PageActions';
+import { Button } from '@/components/ui/button';
 import { ModelItem } from './Item';
 import { CreateDialogContent } from './Create';
 import { VirtualizedGrid } from '@/components/common/VirtualizedGrid';
@@ -27,7 +28,7 @@ export function ModelActions() {
             onLayoutChange={(value) => setLayout('model', value)}
             sortOptions={[
                 { value: 'asc', label: t('popover.nameAsc'), icon: ArrowUpAZ },
-                { value: 'desc', label: t('popover.nameDesc'), icon: ArrowUpAZ },
+                { value: 'desc', label: t('popover.nameDesc'), icon: ArrowDownZA },
             ]}
             sortValue={sortOrder}
             onSortChange={(value) => {
@@ -50,7 +51,8 @@ export function ModelActions() {
 
 // Model 渲染模型列表正文。
 export function Model() {
-    const { data: models } = useModelList();
+    const tCommon = useTranslations('common');
+    const { data: models, isLoading, isError, refetch } = useModelList();
     const searchTerm = usePageActionsStore((state) => state.searchTerms.model || '');
     const layout = usePageActionsStore((state) => state.layouts.model || 'grid');
     const sortOrder = usePageActionsStore((state) => state.sortOrders.model === 'desc' ? 'desc' : 'asc');
@@ -78,6 +80,35 @@ export function Model() {
 
         return byName;
     }, [sortedModels, searchTerm, filter]);
+
+    if (isLoading && !models) {
+        return (
+            <div role="status" className="flex h-full items-center justify-center gap-2 pb-24 text-sm text-muted-foreground md:pb-4">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{tCommon('loading')}</span>
+            </div>
+        );
+    }
+
+    if (isError && !models) {
+        return (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-4 pb-24 text-center md:pb-4">
+                <p className="text-sm text-destructive-text">{tCommon('loadFailed')}</p>
+                <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => void refetch()}>
+                    {tCommon('retry')}
+                </Button>
+            </div>
+        );
+    }
+
+    if (visibleModels.length === 0) {
+        const hasFilters = searchTerm.trim().length > 0 || filter !== 'all';
+        return (
+            <div className="flex h-full items-center justify-center px-4 pb-24 text-sm text-muted-foreground md:pb-4">
+                {hasFilters && (models?.length ?? 0) > 0 ? tCommon('noMatches') : tCommon('empty')}
+            </div>
+        );
+    }
 
     return (
         <VirtualizedGrid

@@ -1,8 +1,10 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Loader2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import dayjs from 'dayjs';
 import { useStatsDaily, type StatsDailyFormatted } from '@/api/stats';
+import { Button } from '@/components/ui/button';
 
 // 热力图上的一天。
 interface ActivityDay {
@@ -12,8 +14,9 @@ interface ActivityDay {
 
 // Activity 以一年的日历热力图展示每日请求量, 悬浮某天时显示当日统计。
 export function Activity() {
-    const { data: stats, maxRequestCount } = useStatsDaily();
+    const { data: stats, maxRequestCount, isLoading, isError, refetch } = useStatsDaily();
     const t = useTranslations('home.activity');
+    const tCommon = useTranslations('common');
     const scrollRef = useRef<HTMLDivElement>(null); // 横向滚动容器, 用于贴右和判断两端。
     // 悬浮提示的内容与位置; 关闭时先转为不可见再移除, 以走完淡出过渡。
     const [tooltip, setTooltip] = useState<ActivityDay & { x: number; y: number; visible: boolean } | null>(null);
@@ -105,6 +108,26 @@ export function Activity() {
             edges.atStart ? 'black 0' : 'transparent, rgba(0,0,0,0) 10px, black 40px',
             edges.atEnd ? 'black 100%' : 'black calc(100% - 40px), rgba(0,0,0,0) calc(100% - 10px), transparent',
         ].join(', ')})`;
+
+    if (isLoading && !stats) {
+        return (
+            <div role="status" className="flex h-36 items-center justify-center gap-2 rounded-3xl border border-border bg-card text-xs text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{tCommon('loading')}</span>
+            </div>
+        );
+    }
+
+    if (isError && !stats) {
+        return (
+            <div className="flex h-36 flex-col items-center justify-center gap-2 rounded-3xl border border-border bg-card px-4 text-center">
+                <p className="text-xs text-destructive-text">{tCommon('loadFailed')}</p>
+                <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg text-xs" onClick={() => void refetch()}>
+                    {tCommon('retry')}
+                </Button>
+            </div>
+        );
+    }
 
     return (
         <div className="rounded-3xl bg-card border-border border text-card-foreground">

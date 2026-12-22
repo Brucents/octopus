@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, HelpCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ChevronLeft, HelpCircle, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslations } from 'use-intl';
 import {
@@ -40,6 +40,8 @@ export function ChannelForm({ channelId, onBack }: {
     onBack?: () => void; // 编辑态由统计视图切入, 给出返回入口; 新建态没有可返回的视图。
 }) {
     const t = useTranslations('channel.form');
+    const tCommon = useTranslations('common');
+    const { setIsOpen } = useMorphingDialog();
     const { data: detail, isPending, isError, refetch } = useChannelDetail(channelId);
 
     if (channelId === undefined) {
@@ -47,10 +49,32 @@ export function ChannelForm({ channelId, onBack }: {
     }
     if (!detail) {
         return (
-            <div className={`flex items-center justify-center ${channelFormHeight}`}>
-                <p className="text-sm text-muted-foreground">
-                    {isError ? t('detailFailed') : isPending ? t('detailLoading') : null}
-                </p>
+            <div className={`flex flex-col items-center justify-center gap-3 px-4 text-center ${channelFormHeight}`}>
+                {isPending && !isError ? (
+                    <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <Loader2 className="size-4 animate-spin" />
+                        <span>{t('detailLoading')}</span>
+                    </div>
+                ) : (
+                    <p className="text-sm text-destructive-text">
+                        {isError ? t('detailFailed') : tCommon('empty')}
+                    </p>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                    {isError && (
+                        <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => void refetch()}>
+                            {tCommon('retry')}
+                        </Button>
+                    )}
+                    {onBack && (
+                        <Button type="button" variant="secondary" size="sm" className="rounded-xl" onClick={onBack}>
+                            {tCommon('back')}
+                        </Button>
+                    )}
+                    <Button type="button" variant="ghost" size="sm" className="rounded-xl" onClick={() => setIsOpen(false)}>
+                        {tCommon('close')}
+                    </Button>
+                </div>
             </div>
         );
     }

@@ -1,79 +1,92 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Monitor, Globe, Clock, Shield, Filter, HelpCircle, X, RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useSettingList, useSetSetting, SettingKey } from '@/api/setting';
 import { toast } from 'sonner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
+type SystemTextKey =
+    | typeof SettingKey.ProxyURL
+    | typeof SettingKey.StatsSaveInterval
+    | typeof SettingKey.ModelRefreshInterval
+    | typeof SettingKey.CORSAllowOrigins
+    | typeof SettingKey.ModelFilter;
+
 export function SettingSystem() {
     const t = useTranslations('setting');
+    const tCommon = useTranslations('common');
     const { data: settings } = useSettingList();
     const setSetting = useSetSetting();
 
-    const [proxyUrl, setProxyUrl] = useState('');
-    const [statsSaveInterval, setStatsSaveInterval] = useState('');
-    const [modelRefreshInterval, setModelRefreshInterval] = useState('');
-    const [corsAllowOrigins, setCorsAllowOrigins] = useState('');
+    // 仅记录本地未提交或失败的草稿；未编辑字段直接跟随服务端最新值，避免 30s 轮询覆盖正在输入的内容。
+    const [drafts, setDrafts] = useState<Partial<Record<SystemTextKey, string>>>({});
+    const [confirmedValues, setConfirmedValues] = useState<Partial<Record<SystemTextKey, string>>>({});
+    const [savingKeys, setSavingKeys] = useState<Set<SystemTextKey>>(new Set());
     const [corsInputValue, setCorsInputValue] = useState('');
-    const [modelFilter, setModelFilter] = useState('');
 
-    const initialProxyUrl = useRef('');
-    const initialStatsSaveInterval = useRef('');
-    const initialModelRefreshInterval = useRef('');
-    const initialCorsAllowOrigins = useRef('');
-    const initialModelFilter = useRef('');
+    const serverValues = useMemo<Record<SystemTextKey, string>>(() => {
+        const map = new Map((settings ?? []).map((item) => [item.key, item.value]));
+        return {
+            [SettingKey.ProxyURL]: map.get(SettingKey.ProxyURL) ?? confirmedValues[SettingKey.ProxyURL] ?? '',
+            [SettingKey.StatsSaveInterval]: map.get(SettingKey.StatsSaveInterval) ?? confirmedValues[SettingKey.StatsSaveInterval] ?? '',
+            [SettingKey.ModelRefreshInterval]: map.get(SettingKey.ModelRefreshInterval) ?? confirmedValues[SettingKey.ModelRefreshInterval] ?? '',
+            [SettingKey.CORSAllowOrigins]: map.get(SettingKey.CORSAllowOrigins) ?? confirmedValues[SettingKey.CORSAllowOrigins] ?? '',
+            [SettingKey.ModelFilter]: map.get(SettingKey.ModelFilter) ?? confirmedValues[SettingKey.ModelFilter] ?? '',
+        };
+    }, [settings, confirmedValues]);
 
-    useEffect(() => {
-        if (settings) {
-            const proxy = settings.find(s => s.key === SettingKey.ProxyURL);
-            const interval = settings.find(s => s.key === SettingKey.StatsSaveInterval);
-            const refreshInterval = settings.find(s => s.key === SettingKey.ModelRefreshInterval);
-            const cors = settings.find(s => s.key === SettingKey.CORSAllowOrigins);
-            const modelFilterSetting = settings.find(s => s.key === SettingKey.ModelFilter);
-            if (proxy) {
-                queueMicrotask(() => setProxyUrl(proxy.value));
-                initialProxyUrl.current = proxy.value;
-            }
-            if (interval) {
-                queueMicrotask(() => setStatsSaveInterval(interval.value));
-                initialStatsSaveInterval.current = interval.value;
-            }
-            if (refreshInterval) {
-                queueMicrotask(() => setModelRefreshInterval(refreshInterval.value));
-                initialModelRefreshInterval.current = refreshInterval.value;
-            }
-            if (cors) {
-                queueMicrotask(() => setCorsAllowOrigins(cors.value));
-                initialCorsAllowOrigins.current = cors.value;
-            }
-            if (modelFilterSetting) {
-                queueMicrotask(() => setModelFilter(modelFilterSetting.value));
-                initialModelFilter.current = modelFilterSetting.value;
-            }
+    const proxyUrl = drafts[SettingKey.ProxyURL] ?? serverValues[SettingKey.ProxyURL];
+    const statsSaveInterval = drafts[SettingKey.StatsSaveInterval] ?? serverValues[SettingKey.StatsSaveInterval];
+    const modelRefreshInterval = drafts[SettingKey.ModelRefreshInterval] ?? serverValues[SettingKey.ModelRefreshInterval];
+    const corsAllowOrigins = drafts[SettingKey.CORSAllowOrigins] ?? serverValues[SettingKey.CORSAllowOrigins];
+    const modelFilter = drafts[SettingKey.ModelFilter] ?? serverValues[SettingKey.ModelFilter];
+
+    const setFieldDraft = (key: SystemTextKey, value: string) => {
+        setDrafts((prev) => ({ ...prev, [key]: value }));
+    };
+
+    const handleSave = (key: SystemTextKey, value: string) => {
+        if (savingKeys.has(key)) return;
+        const baseline = serverValues[key];
+        if (value === baseline) {
+            setDrafts((prev) => {
+                if (!(key in prev)) return prev;
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
+            return;
         }
-    }, [settings]);
 
-    const handleSave = (key: string, value: string, initialValue: string) => {
-        if (value === initialValue) return;
-
-        setSetting.mutate({ key, value }, {
-            onSuccess: () => {
-                toast.success(t('saved'));
-                if (key === SettingKey.ProxyURL) {
-                    initialProxyUrl.current = value;
-                } else if (key === SettingKey.StatsSaveInterval) {
-                    initialStatsSaveInterval.current = value;
-                } else if (key === SettingKey.ModelRefreshInterval) {
-                    initialModelRefreshInterval.current = value;
-                } else if (key === SettingKey.CORSAllowOrigins) {
-                    initialCorsAllowOrigins.current = value;
-                } else if (key === SettingKey.ModelFilter) {
-                    initialModelFilter.current = value;
-                }
+        setSavingKeys((prev) => new Set(prev).add(key));
+        setSetting.mutate(
+            { key, value },
+            {
+                onSuccess: () => {
+                    setConfirmedValues((prev) => ({ ...prev, [key]: value }));
+                    toast.success(t('saved'));
+                    setDrafts((prev) => {
+                        if (prev[key] !== value) return prev;
+                        const next = { ...prev };
+                        delete next[key];
+                        return next;
+                    });
+                },
+                onError: (err) => {
+                    toast.error(err instanceof Error ? err.message : t('saveFailed'));
+                },
+                onSettled: () => {
+                    setSavingKeys((prev) => {
+                        const next = new Set(prev);
+                        next.delete(key);
+                        return next;
+                    });
+                },
             }
-        });
+        );
     };
 
     const corsAllowOriginsList = useMemo(() => {
@@ -100,8 +113,8 @@ export function SettingSystem() {
                 .filter(Boolean)
         ));
         const normalizedValue = normalizedOrigins.includes('*') ? '*' : normalizedOrigins.join(',');
-        setCorsAllowOrigins(normalizedValue);
-        handleSave(SettingKey.CORSAllowOrigins, normalizedValue, initialCorsAllowOrigins.current);
+        setFieldDraft(SettingKey.CORSAllowOrigins, normalizedValue);
+        handleSave(SettingKey.CORSAllowOrigins, normalizedValue);
     };
 
     const handleAddCorsOrigin = () => {
@@ -133,20 +146,27 @@ export function SettingSystem() {
     return (
         <div className="rounded-3xl border border-border bg-card p-6 space-y-5">
             <h2 className="text-lg font-bold text-card-foreground flex items-center gap-2">
-                <Monitor className="h-5 w-5" />
+                <Monitor className="h-5 w-5 shrink-0" />
                 {t('system')}
             </h2>
 
             {/* 代理地址 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <Globe className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <Globe className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('proxyUrl.label')}</span>
                 </div>
                 <Input
                     value={proxyUrl}
-                    onChange={(e) => setProxyUrl(e.target.value)}
-                    onBlur={() => handleSave('proxy_url', proxyUrl, initialProxyUrl.current)}
+                    disabled={savingKeys.has(SettingKey.ProxyURL)}
+                    onChange={(e) => setFieldDraft(SettingKey.ProxyURL, e.target.value)}
+                    onBlur={() => handleSave(SettingKey.ProxyURL, proxyUrl)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSave(SettingKey.ProxyURL, proxyUrl);
+                        }
+                    }}
                     placeholder={t('proxyUrl.placeholder')}
                     className="w-48 rounded-xl"
                 />
@@ -154,15 +174,22 @@ export function SettingSystem() {
 
             {/* 统计保存周期 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <Clock className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <Clock className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('statsSaveInterval.label')}</span>
                 </div>
                 <Input
                     type="number"
                     value={statsSaveInterval}
-                    onChange={(e) => setStatsSaveInterval(e.target.value)}
-                    onBlur={() => handleSave('stats_save_interval', statsSaveInterval, initialStatsSaveInterval.current)}
+                    disabled={savingKeys.has(SettingKey.StatsSaveInterval)}
+                    onChange={(e) => setFieldDraft(SettingKey.StatsSaveInterval, e.target.value)}
+                    onBlur={() => handleSave(SettingKey.StatsSaveInterval, statsSaveInterval)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSave(SettingKey.StatsSaveInterval, statsSaveInterval);
+                        }
+                    }}
                     placeholder={t('statsSaveInterval.placeholder')}
                     className="w-48 rounded-xl"
                 />
@@ -170,14 +197,20 @@ export function SettingSystem() {
 
             {/* 模型定时刷新 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <RefreshCw className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <RefreshCw className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('modelRefreshInterval.label')}</span>
                     <Tooltip>
                         <TooltipTrigger asChild>
-                            <HelpCircle className="size-4 text-muted-foreground cursor-help" />
+                            <button
+                                type="button"
+                                aria-label={t('modelRefreshInterval.hint')}
+                                className="inline-flex shrink-0 cursor-help items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                <HelpCircle className="size-4" />
+                            </button>
                         </TooltipTrigger>
-                        <TooltipContent side="top" sideOffset={10} align="center">
+                        <TooltipContent side="top" sideOffset={8} align="center" className="max-w-64 break-words">
                             {t('modelRefreshInterval.hint')}
                         </TooltipContent>
                     </Tooltip>
@@ -186,8 +219,15 @@ export function SettingSystem() {
                     type="number"
                     min={0}
                     value={modelRefreshInterval}
-                    onChange={(e) => setModelRefreshInterval(e.target.value)}
-                    onBlur={() => handleSave(SettingKey.ModelRefreshInterval, modelRefreshInterval, initialModelRefreshInterval.current)}
+                    disabled={savingKeys.has(SettingKey.ModelRefreshInterval)}
+                    onChange={(e) => setFieldDraft(SettingKey.ModelRefreshInterval, e.target.value)}
+                    onBlur={() => handleSave(SettingKey.ModelRefreshInterval, modelRefreshInterval)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSave(SettingKey.ModelRefreshInterval, modelRefreshInterval);
+                        }
+                    }}
                     placeholder={t('modelRefreshInterval.placeholder')}
                     className="w-48 rounded-xl"
                 />
@@ -195,22 +235,35 @@ export function SettingSystem() {
 
             {/* 全局模型过滤 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <Filter className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <Filter className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('modelFilter.label')}</span>
                     <Tooltip>
                         <TooltipTrigger asChild>
-                            <HelpCircle className="size-4 text-muted-foreground cursor-help" />
+                            <button
+                                type="button"
+                                aria-label={t('modelFilter.hint')}
+                                className="inline-flex shrink-0 cursor-help items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                <HelpCircle className="size-4" />
+                            </button>
                         </TooltipTrigger>
-                        <TooltipContent side="top" sideOffset={10} align="center">
+                        <TooltipContent side="top" sideOffset={8} align="center" className="max-w-64 break-words">
                             {t('modelFilter.hint')}
                         </TooltipContent>
                     </Tooltip>
                 </div>
                 <Input
                     value={modelFilter}
-                    onChange={(e) => setModelFilter(e.target.value)}
-                    onBlur={() => handleSave('model_filter', modelFilter, initialModelFilter.current)}
+                    disabled={savingKeys.has(SettingKey.ModelFilter)}
+                    onChange={(e) => setFieldDraft(SettingKey.ModelFilter, e.target.value)}
+                    onBlur={() => handleSave(SettingKey.ModelFilter, modelFilter)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSave(SettingKey.ModelFilter, modelFilter);
+                        }
+                    }}
                     placeholder={t('modelFilter.placeholder')}
                     className="w-48 rounded-xl"
                 />
@@ -218,14 +271,20 @@ export function SettingSystem() {
 
             {/* CORS 跨域白名单 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <Shield className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <Shield className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('corsAllowOrigins.label')}</span>
                     <Tooltip>
                         <TooltipTrigger asChild>
-                            <HelpCircle className="size-4 text-muted-foreground cursor-help" />
+                            <button
+                                type="button"
+                                aria-label={`${t('corsAllowOrigins.hint')} ${t('corsAllowOrigins.example')}`}
+                                className="inline-flex shrink-0 cursor-help items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                <HelpCircle className="size-4" />
+                            </button>
                         </TooltipTrigger>
-                        <TooltipContent side="top" sideOffset={10} align="center">
+                        <TooltipContent side="top" sideOffset={8} align="center" className="max-w-64 break-words">
                             {t('corsAllowOrigins.hint')}
                             <br />
                             {t('corsAllowOrigins.example')}
@@ -244,19 +303,35 @@ export function SettingSystem() {
                         </button>
                     </PopoverTrigger>
                     <PopoverContent className="w-72 space-y-2 rounded-3xl p-3 bg-card">
-                        <Input
-                            value={corsInputValue}
-                            onChange={(e) => setCorsInputValue(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    handleAddCorsOrigin();
-                                }
-                            }}
-                            placeholder={t('corsAllowOrigins.example')}
-                            className="h-9 rounded-xl"
-                            autoFocus
-                        />
+                        <div className="flex items-center gap-1.5">
+                            <Input
+                                value={corsInputValue}
+                                disabled={savingKeys.has(SettingKey.CORSAllowOrigins)}
+                                onChange={(e) => setCorsInputValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        handleAddCorsOrigin();
+                                    }
+                                }}
+                                placeholder="https://example.com"
+                                className="h-9 flex-1 rounded-xl"
+                                autoFocus
+                            />
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                disabled={!corsInputValue.trim() || savingKeys.has(SettingKey.CORSAllowOrigins)}
+                                onClick={handleAddCorsOrigin}
+                                className="h-9 shrink-0 rounded-xl px-3"
+                            >
+                                {tCommon('add')}
+                            </Button>
+                        </div>
+                        <p className="px-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                            {t('corsAllowOrigins.example')}
+                        </p>
                         <div className="max-h-48 space-y-1 overflow-y-auto">
                             {corsAllowOriginsList.length > 0 && (
                                 corsAllowOriginsList.map((origin) => (
@@ -264,9 +339,10 @@ export function SettingSystem() {
                                         <span className="break-all text-xs leading-5">{origin}</span>
                                         <button
                                             type="button"
+                                            disabled={savingKeys.has(SettingKey.CORSAllowOrigins)}
                                             onClick={() => handleRemoveCorsOrigin(origin)}
-                                            className="text-muted-foreground transition-colors hover:text-destructive-text"
-                                            aria-label={`remove ${origin}`}
+                                            className="shrink-0 text-muted-foreground transition-colors hover:text-destructive-text disabled:opacity-50"
+                                            aria-label={`${tCommon('close')}: ${origin}`}
                                         >
                                             <X className="size-4" />
                                         </button>

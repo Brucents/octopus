@@ -97,7 +97,18 @@
         }
     },
     "common": {
+        "loading": "Loading...",
+        "loadFailed": "Failed to load data. Please try again.",
+        "retry": "Retry",
+        "empty": "No data yet",
+        "noMatches": "No matching results",
+        "back": "Back",
+        "close": "Close",
+        "cancel": "Cancel",
+        "confirm": "Confirm",
+        "add": "Add",
         "copy": {
+            "label": "Copy",
             "success": "Copied",
             "failed": "Copy failed",
             "noContent": "Nothing to copy"
@@ -169,7 +180,7 @@
             "placeholder": "Enter proxy URL"
         },
         "statsSaveInterval": {
-            "label": "Stats Save Interval",
+            "label": "Stats Save Interval (minutes)",
             "placeholder": "Enter interval in minutes"
         },
         "modelRefreshInterval": {
@@ -188,16 +199,20 @@
             "hint": "Applied along with the channel's own filter when fetching models (AND); empty means no filter"
         },
         "saved": "Saved",
+        "saveFailed": "Save failed",
         "backup": {
             "title": "Backup / Restore",
             "export": {
                 "button": "Export",
                 "exporting": "Exporting...",
-                "success": "Export started"
+                "success": "Export started",
+                "failed": "Export failed"
             },
             "import": {
                 "title": "Import",
                 "button": "Import",
+                "confirm": "Confirm Import",
+                "hint": "Incrementally merges the backup into the current database. Some existing records and stats will be updated while omitted data is kept. Export a backup first.",
                 "importing": "Importing...",
                 "noFile": "Please select a JSON file first",
                 "success": "Import successful",

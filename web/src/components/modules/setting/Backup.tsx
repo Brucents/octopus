@@ -8,11 +8,13 @@ import { useExportDB, useImportDB } from '@/api/setting';
 
 export function SettingBackup() {
     const t = useTranslations('setting');
+    const tCommon = useTranslations('common');
 
     const exportDB = useExportDB();
     const importDB = useImportDB();
 
     const [file, setFile] = useState<File | null>(null);
+    const [confirmImport, setConfirmImport] = useState(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     const rowsAffected = importDB.data?.rows_affected ?? null;
@@ -25,6 +27,7 @@ export function SettingBackup() {
 
     const onPickFile = (f: File | null) => {
         setFile(f);
+        setConfirmImport(false);
     };
 
     const onImport = async () => {
@@ -37,6 +40,7 @@ export function SettingBackup() {
             toast.success(t('backup.import.success'));
             if (fileInputRef.current) fileInputRef.current.value = '';
             setFile(null);
+            setConfirmImport(false);
         } catch (e) {
             toast.error(e instanceof Error ? e.message : t('backup.import.failed'));
         }
@@ -86,16 +90,44 @@ export function SettingBackup() {
                     className="rounded-xl"
                 />
 
-                <Button
-                    type="button"
-                    variant="destructive"
-                    className="w-full rounded-xl"
-                    onClick={onImport}
-                    disabled={importDB.isPending}
-                >
-                    <Upload className="size-4" />
-                    {importDB.isPending ? t('backup.import.importing') : t('backup.import.button')}
-                </Button>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t('backup.import.hint')}
+                </p>
+
+                {!confirmImport ? (
+                    <Button
+                        type="button"
+                        variant="destructive"
+                        className="w-full rounded-xl"
+                        onClick={() => setConfirmImport(true)}
+                        disabled={!file || importDB.isPending}
+                    >
+                        <Upload className="size-4" />
+                        {t('backup.import.button')}
+                    </Button>
+                ) : (
+                    <div className="flex items-center gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="flex-1 rounded-xl"
+                            onClick={() => setConfirmImport(false)}
+                            disabled={importDB.isPending}
+                        >
+                            {tCommon('cancel')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="destructive"
+                            className="flex-1 rounded-xl"
+                            onClick={onImport}
+                            disabled={!file || importDB.isPending}
+                        >
+                            <Upload className="size-4" />
+                            {importDB.isPending ? t('backup.import.importing') : t('backup.import.confirm')}
+                        </Button>
+                    </div>
+                )}
 
                 {rowsAffectedList.length > 0 && (
                     <div className="mt-2 space-y-1">

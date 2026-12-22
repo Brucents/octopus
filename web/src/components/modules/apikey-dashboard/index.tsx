@@ -7,7 +7,7 @@ import { useSettingStore } from '@/stores/setting';
 import { AnimatedNumber } from '@/components/common/AnimatedNumber';
 import Logo from '@/components/modules/logo';
 import { CopyIconButton } from '@/components/common/CopyButton';
-import { useCopyToClipboard } from '@uidotdev/usehooks';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { useCallback } from 'react';
 import type { JSX } from 'react';
 import {
@@ -25,7 +25,8 @@ import {
     Languages,
     Zap,
     Layers,
-    Clock
+    Clock,
+    Loader2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -33,32 +34,47 @@ import dayjs from 'dayjs';
 
 export function APIKeyDashboard() {
     const t = useTranslations('apiKeyDashboard');
-    const { data, error } = useAPIKeyDashboardStats();
+    const tCommon = useTranslations('common');
+    const tSetting = useTranslations('setting');
+    const { data, error, isLoading, refetch } = useAPIKeyDashboardStats();
     const { logout } = useAuthStore();
-    const { theme, setTheme } = useTheme();
+    const { resolvedTheme, setTheme } = useTheme();
     const { locale, setLocale } = useSettingStore();
-    const [, copyToClipboard] = useCopyToClipboard();
 
     const copyWithToast = useCallback(
-        async (text: string, label: string) => {
+        async (text: string) => {
             try {
-                await copyToClipboard(text);
-                toast.success(`${label} copied`);
+                await copyTextToClipboard(text);
+                toast.success(tCommon('copy.success'));
             } catch {
-                toast.error(t('error'));
+                toast.error(tCommon('copy.failed'));
             }
         },
-        [copyToClipboard, t]
+        [tCommon]
     );
 
-    if (error || !data) {
+    if (isLoading && !data) {
         return (
-            <div className="min-h-screen flex items-center justify-center">
+            <div role="status" className="min-h-dvh flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{tCommon('loading')}</span>
+            </div>
+        );
+    }
+
+    if (!data) {
+        return (
+            <div className="min-h-dvh flex items-center justify-center px-4">
                 <div className="text-center space-y-4">
-                    <p className="text-destructive-text font-medium">{t('error')}</p>
-                    <Button onClick={logout} variant="outline" className="rounded-xl">
-                        {t('logout')}
-                    </Button>
+                    <p className="text-destructive-text font-medium">{error ? t('error') : tCommon('empty')}</p>
+                    <div className="flex items-center justify-center gap-2">
+                        <Button onClick={() => void refetch()} variant="outline" className="rounded-xl">
+                            {tCommon('retry')}
+                        </Button>
+                        <Button onClick={logout} variant="outline" className="rounded-xl">
+                            {t('logout')}
+                        </Button>
+                    </div>
                 </div>
             </div>
         );
@@ -80,14 +96,15 @@ export function APIKeyDashboard() {
             key={model}
             variant="secondary"
             size="sm"
-            className="h-8 rounded-lg px-3 text-sm transition-colors hover:bg-primary hover:text-primary-foreground"
-            onClick={() => void copyWithToast(model, model)}
+            title={model}
+            className="h-8 max-w-full rounded-lg px-3 text-sm transition-colors hover:bg-primary hover:text-primary-foreground"
+            onClick={() => void copyWithToast(model)}
         >
-            {model}
+            <span className="truncate">{model}</span>
         </Button>
     ));
 
-    const toggleTheme = () => setTheme(theme === 'dark' ? 'light' : 'dark');
+    const toggleTheme = () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark');
     const toggleLanguage = () => {
         if (locale === 'zh_hans') setLocale('zh_hant');
         else if (locale === 'zh_hant') setLocale('en');
@@ -101,15 +118,36 @@ export function APIKeyDashboard() {
                 <Logo size={48} />
                 <h1 className="ml-2 flex-1 truncate text-2xl font-bold tracking-tight">octopus</h1>
                 <div className="flex items-center gap-2">
-                    <Button variant="ghost" size="icon" onClick={toggleTheme} className="rounded-xl hover:bg-accent">
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={toggleTheme}
+                        aria-label={tSetting('theme.label')}
+                        title={tSetting('theme.label')}
+                        className="rounded-xl hover:bg-accent"
+                    >
                         <Sun className="size-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
                         <Moon className="absolute size-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
                     </Button>
-                    <Button variant="ghost" size="icon" onClick={toggleLanguage} className="rounded-xl hover:bg-accent">
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={toggleLanguage}
+                        aria-label={tSetting('language.label')}
+                        title={tSetting('language.label')}
+                        className="rounded-xl hover:bg-accent"
+                    >
                         <Languages className="size-4" />
                     </Button>
                     <div className="w-px h-6 bg-border mx-1" />
-                    <Button variant="ghost" size="icon" onClick={logout} className="rounded-xl hover:bg-destructive/10 hover:text-destructive-text dark:hover:bg-destructive/20 dark:hover:text-destructive-text">
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={logout}
+                        aria-label={t('logout')}
+                        title={t('logout')}
+                        className="rounded-xl hover:bg-destructive/10 hover:text-destructive-text dark:hover:bg-destructive/20 dark:hover:text-destructive-text"
+                    >
                         <LogOut className="size-4" />
                     </Button>
                 </div>
@@ -140,8 +178,8 @@ export function APIKeyDashboard() {
                                     <div className="flex items-center justify-between">
                                         <span className="flex items-center gap-2 text-muted-foreground"><Calendar className="w-4 h-4" />{t('expireAt')}</span>
                                         {expireAt ? (
-                                            <span className={`font-medium ${isExpired ? 'text-destructive-text' : ''}`}>
-                                                {expireAt.format('YYYY-MM-DD')}
+                                            <span className={`font-medium tabular-nums ${isExpired ? 'text-destructive-text' : ''}`}>
+                                                {expireAt.format('YYYY-MM-DD HH:mm')}
                                                 {!isExpired && daysUntilExpire !== null && <span className="ml-2 text-xs bg-secondary px-2 py-0.5 rounded-full">{daysUntilExpire} {t('daysLeft')}</span>}
                                                 {isExpired && <span className="ml-2 text-xs bg-destructive/10 text-destructive-text px-2 py-0.5 rounded-full">{t('expired')}</span>}
                                             </span>
@@ -155,13 +193,17 @@ export function APIKeyDashboard() {
                             <div className="relative flex flex-col justify-center border-t bg-muted/30 p-6 md:border-l md:border-t-0 md:p-8">
                                 <Wallet aria-hidden="true" className="pointer-events-none absolute top-6 right-6 h-27 w-27 text-muted-foreground/10" />
                                 <div className="text-lg text-muted-foreground uppercase tracking-wider mb-2">{t('totalCost')}</div>
-                                <div className="text-6xl font-bold text-chart-1">
+                                <div className="text-4xl font-bold text-chart-1 tabular-nums sm:text-5xl lg:text-6xl">
                                     <AnimatedNumber value={stats.total_cost.formatted.value} />
                                     <span className="text-lg font-normal text-muted-foreground ml-1">{stats.total_cost.formatted.unit}</span>
                                 </div>
                                 {maxCost > 0 && (
                                     <div className="mt-4">
-                                        <Progress value={Math.min(100, (usedCost / maxCost) * 100)} className="h-4 *:data-[slot=progress-indicator]:bg-chart-1" />
+                                        <Progress
+                                            value={Math.min(100, (usedCost / maxCost) * 100)}
+                                            aria-label={t('totalCost')}
+                                            className="h-4 *:data-[slot=progress-indicator]:bg-chart-1"
+                                        />
                                         <div className="flex justify-between text-sm text-muted-foreground mt-1">
                                             <span>0</span>
                                             <span>{maxCost.toFixed(2)} $</span>

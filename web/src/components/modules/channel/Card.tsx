@@ -4,11 +4,13 @@ import {
     MorphingDialogContainer,
     MorphingDialogContent,
     MorphingDialogDescription,
+    useMorphingDialog,
 } from '@/components/ui/morphing-dialog';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, DollarSign, Layers, MessageSquare, XCircle } from 'lucide-react';
 import { type ChannelStatsFormatted, useEnableChannel } from '@/api/channel';
 import { usePageActionsStore } from '@/components/common/PageActions';
+import { cn } from '@/lib/utils';
 import { ChannelStats } from './Stats';
 import { ChannelForm } from './Form';
 import { channelFormHeight } from './state';
@@ -19,51 +21,32 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { useState } from 'react';
 
-// Card 展示单个渠道的概览; 名称, 启停与统计都在同一条统计查询里, 整份配置只在点开编辑时另取。
-export function Card({ channel }: { channel: ChannelStatsFormatted }) {
+function ChannelCardSurface({
+    channel,
+    layout,
+    listMetrics,
+    gridMetrics,
+    isPending,
+    onOpen,
+    onEnableChange,
+}: {
+    channel: ChannelStatsFormatted;
+    layout: 'grid' | 'list';
+    listMetrics: { icon: React.ReactNode; label: string; value: string | number; unit?: string }[];
+    gridMetrics: { icon: React.ReactNode; label: string; metric: ChannelStatsFormatted['formatted']['request_count'] }[];
+    isPending: boolean;
+    onOpen: () => void;
+    onEnableChange: (checked: boolean) => void;
+}) {
     const t = useTranslations('channel.card');
-    // 布局是渠道页共享的视图选项, 直接取用而不由列表层层传入。
-    const layout = usePageActionsStore((state) => state.layouts.channel || 'grid');
-    const enableChannel = useEnableChannel();
-    // 弹窗默认展示统计, 编辑入口在统计视图的头部; 关闭后下次打开仍回到统计, 故点卡片时复位。
-    const [openInEditing, setOpenInEditing] = useState(false);
-    const metrics = channel.formatted;
+    const { isOpen } = useMorphingDialog();
     const health = channel.key_health_summary;
 
-    // 列表布局的统计项, 缺少 unit 时只显示数值
-    const listMetrics: { icon: React.ReactNode; label: string; value: string | number; unit?: string }[] = [
-        { icon: <MessageSquare className="size-4 shrink-0 text-primary" />, label: t('requestCount'), value: metrics.request_count.formatted.value, unit: metrics.request_count.formatted.unit },
-        { icon: <Layers className="size-4 shrink-0 text-primary" />, label: t('model'), value: channel.models.length },
-        { icon: <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />, label: t('successRequests'), value: metrics.request_success.formatted.value },
-        { icon: <XCircle className="size-4 shrink-0 text-destructive-text" />, label: t('failedRequests'), value: metrics.request_failed.formatted.value },
-        { icon: <DollarSign className="size-4 shrink-0 text-primary" />, label: t('totalCost'), value: metrics.total_cost.formatted.value, unit: metrics.total_cost.formatted.unit },
-    ];
-
-    // 网格布局的统计项
-    const gridMetrics = [
-        { icon: <MessageSquare className="size-4 shrink-0 text-primary" />, label: t('requestCount'), metric: metrics.request_count },
-        { icon: <DollarSign className="size-4 shrink-0 text-primary" />, label: t('totalCost'), metric: metrics.total_cost },
-    ];
-
-    const handleEnableChange = (checked: boolean) => {
-        enableChannel.mutate(
-            { id: channel.channel_id, enabled: checked },
-            {
-                onSuccess: () => {
-                    toast.success(checked ? t('toast.enabled') : t('toast.disabled'));
-                },
-                onError: (error) => {
-                    toast.error(error.message);
-                },
-            }
-        );
-    };
-
     return (
-        <MorphingDialog>
-            <MorphingDialogTrigger className="w-full">
+        <div className={cn('relative', isOpen && 'invisible pointer-events-none')}>
+            <MorphingDialogTrigger className="w-full" aria-label={channel.channel_name}>
                 <article
-                    onClickCapture={() => setOpenInEditing(false)}
+                    onClickCapture={onOpen}
                     className="flex flex-col gap-4 rounded-3xl border border-border bg-card text-card-foreground p-4"
                 >
                     <header className="flex items-center justify-between gap-2">
@@ -75,7 +58,7 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
                                 {channel.channel_name}
                             </TooltipContent>
                         </Tooltip>
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1 pr-9">
                             {health.cooling + health.invalid > 0 && (
                                 <Tooltip>
                                     <TooltipTrigger asChild>
@@ -88,12 +71,6 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
                                     <TooltipContent>{t('keyHealth', { available: health.available, cooling: health.cooling, invalid: health.invalid, disabled: health.disabled })}</TooltipContent>
                                 </Tooltip>
                             )}
-                            <Switch
-                                checked={channel.enabled}
-                                onCheckedChange={handleEnableChange}
-                                disabled={enableChannel.isPending}
-                                onClick={(e) => e.stopPropagation()}
-                            />
                         </div>
                     </header>
 
@@ -128,9 +105,70 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
                             ))}
                         </dl>
                     )}
-
                 </article>
             </MorphingDialogTrigger>
+            <div className="absolute right-4 top-[1.15rem] z-10 flex items-center">
+                <Switch
+                    checked={channel.enabled}
+                    onCheckedChange={onEnableChange}
+                    disabled={isPending}
+                    aria-label={channel.channel_name}
+                />
+            </div>
+        </div>
+    );
+}
+
+// Card 展示单个渠道的概览; 名称, 启停与统计都在同一条统计查询里, 整份配置只在点开编辑时另取。
+export function Card({ channel }: { channel: ChannelStatsFormatted }) {
+    const t = useTranslations('channel.card');
+    // 布局是渠道页共享的视图选项, 直接取用而不由列表层层传入。
+    const layout = usePageActionsStore((state) => state.layouts.channel || 'grid');
+    const enableChannel = useEnableChannel();
+    // 弹窗默认展示统计, 编辑入口在统计视图的头部; 关闭后下次打开仍回到统计, 故点卡片时复位。
+    const [openInEditing, setOpenInEditing] = useState(false);
+    const metrics = channel.formatted;
+
+    // 列表布局的统计项, 缺少 unit 时只显示数值
+    const listMetrics: { icon: React.ReactNode; label: string; value: string | number; unit?: string }[] = [
+        { icon: <MessageSquare className="size-4 shrink-0 text-primary" />, label: t('requestCount'), value: metrics.request_count.formatted.value, unit: metrics.request_count.formatted.unit },
+        { icon: <Layers className="size-4 shrink-0 text-primary" />, label: t('model'), value: channel.models.length },
+        { icon: <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />, label: t('successRequests'), value: metrics.request_success.formatted.value },
+        { icon: <XCircle className="size-4 shrink-0 text-destructive-text" />, label: t('failedRequests'), value: metrics.request_failed.formatted.value },
+        { icon: <DollarSign className="size-4 shrink-0 text-primary" />, label: t('totalCost'), value: metrics.total_cost.formatted.value, unit: metrics.total_cost.formatted.unit },
+    ];
+
+    // 网格布局的统计项
+    const gridMetrics = [
+        { icon: <MessageSquare className="size-4 shrink-0 text-primary" />, label: t('requestCount'), metric: metrics.request_count },
+        { icon: <DollarSign className="size-4 shrink-0 text-primary" />, label: t('totalCost'), metric: metrics.total_cost },
+    ];
+
+    const handleEnableChange = (checked: boolean) => {
+        enableChannel.mutate(
+            { id: channel.channel_id, enabled: checked },
+            {
+                onSuccess: () => {
+                    toast.success(checked ? t('toast.enabled') : t('toast.disabled'));
+                },
+                onError: (error) => {
+                    toast.error(error.message);
+                },
+            }
+        );
+    };
+
+    return (
+        <MorphingDialog>
+            <ChannelCardSurface
+                channel={channel}
+                layout={layout}
+                listMetrics={listMetrics}
+                gridMetrics={gridMetrics}
+                isPending={enableChannel.isPending}
+                onOpen={() => setOpenInEditing(false)}
+                onEnableChange={handleEnableChange}
+            />
 
             <MorphingDialogContainer>
                 <MorphingDialogContent

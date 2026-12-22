@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
 import { useStatsTotal } from '@/api/stats';
+import { Button } from '@/components/ui/button';
 import { AnimatedNumber } from '@/components/common/AnimatedNumber';
 
 // Total 展示累计的请求, 总量, 输入和输出四组指标卡片。
 export function Total() {
-    const { data: stats } = useStatsTotal();
+    const { data: stats, isError, refetch } = useStatsTotal();
     const t = useTranslations('home.total');
+    const tCommon = useTranslations('common');
 
     const cards = [
         {
@@ -53,6 +55,17 @@ export function Total() {
             ],
         },
     ];
+
+    if (isError && !stats) {
+        return (
+            <div className="flex items-center justify-between gap-3 rounded-3xl border border-border bg-card px-5 py-4 text-card-foreground">
+                <p className="text-sm text-destructive-text">{tCommon('loadFailed')}</p>
+                <Button type="button" variant="outline" size="sm" className="h-8 rounded-xl text-xs" onClick={() => void refetch()}>
+                    {tCommon('retry')}
+                </Button>
+            </div>
+        );
+    }
 
     return (
         <div className="grid grid-cols-1 @xl/home:grid-cols-2 @3xl/home:grid-cols-4 gap-4">

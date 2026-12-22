@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
-import { useCopyToClipboard } from '@uidotdev/usehooks';
 import { useTranslations } from 'use-intl';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
-type CopyIconButtonProps = {
+type CopyIconButtonProps = Omit<ComponentProps<'button'>, 'children'> & {
     text: string;
-    className?: string;
     copyIconClassName?: string;
     checkIconClassName?: string;
 };
@@ -17,9 +16,12 @@ export function CopyIconButton({
     className,
     copyIconClassName,
     checkIconClassName,
+    onClick,
+    'aria-label': ariaLabel,
+    type = 'button',
+    ...props
 }: CopyIconButtonProps) {
     const t = useTranslations('common.copy');
-    const [, copyToClipboard] = useCopyToClipboard();
     const [copied, setCopied] = useState(false);
     const timerRef = useRef<number | null>(null);
 
@@ -29,14 +31,17 @@ export function CopyIconButton({
         };
     }, []);
 
-    const handleClick = useCallback(async () => {
+    const handleClick = useCallback(async (event: React.MouseEvent<HTMLButtonElement>) => {
+        onClick?.(event);
+        if (event.defaultPrevented) return;
+
         if (!text) {
             toast.error(t('failed'), { description: t('noContent') });
             return;
         }
 
         try {
-            await copyToClipboard(text);
+            await copyTextToClipboard(text);
 
             setCopied(true);
             toast.success(t('success'));
@@ -48,17 +53,20 @@ export function CopyIconButton({
             toast.error(t('failed'), { description });
         }
     }, [
+        onClick,
         text,
-        copyToClipboard,
         t,
     ]);
 
     return (
         <button
-            type="button"
-            onClick={handleClick}
-            aria-label="Copy"
+            type={type}
+            onClick={(event) => {
+                void handleClick(event);
+            }}
+            aria-label={ariaLabel ?? t('label')}
             className={cn(className)}
+            {...props}
         >
             <span className="grid place-items-center">
                 <Copy

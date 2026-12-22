@@ -31,22 +31,65 @@ const defaultRelayConfig: GroupRelayConfig = {
     key_cooldown_seconds: 60,
 };
 
+interface RelayFieldDef {
+    key: keyof GroupRelayConfig;
+    label: string;
+    hint: string;
+    min: number;
+}
+
+const RELAY_FIELD_SECTIONS: readonly { title: string; fields: readonly RelayFieldDef[] }[] = [
+    {
+        title: 'nodeRouting',
+        fields: [
+            { key: 'member_max_attempts', label: 'retryCount', hint: 'retryCountHint', min: 1 },
+            { key: 'member_cooldown_seconds', label: 'cooldown', hint: 'cooldownHint', min: 1 },
+            { key: 'member_affinity_seconds', label: 'affinity', hint: 'affinityHint', min: 0 },
+        ],
+    },
+    {
+        title: 'requestBackoff',
+        fields: [
+            { key: 'key_cooldown_seconds', label: 'keyCooldown', hint: 'keyCooldownHint', min: 1 },
+            { key: 'member_retry_interval_seconds', label: 'retryInterval', hint: 'retryIntervalHint', min: 1 },
+            { key: 'member_non_stream_response_timeout_seconds', label: 'nonStreamTimeout', hint: 'nonStreamTimeoutHint', min: 1 },
+            { key: 'member_stream_first_event_timeout_seconds', label: 'streamTimeout', hint: 'streamTimeoutHint', min: 1 },
+        ],
+    },
+];
+
+const RELAY_FIELDS: RelayFieldDef[] = RELAY_FIELD_SECTIONS.flatMap((section) => section.fields);
+
+function parseRelayInt(raw: string, min: number): number | null {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) && parsed >= min ? parsed : null;
+}
+
 // FieldHelp 渲染配置字段的简短帮助提示。
 function FieldHelp({ text }: { text: string }) {
     return (
         <Tooltip>
             <TooltipTrigger asChild>
-                <HelpCircle className="size-4 cursor-help text-muted-foreground" />
+                <button
+                    type="button"
+                    aria-label={text}
+                    onClick={(event) => event.preventDefault()}
+                    className="inline-flex shrink-0 cursor-help items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                    <HelpCircle className="size-3.5" />
+                </button>
             </TooltipTrigger>
-            <TooltipContent side="top" sideOffset={10} align="center">
+            <TooltipContent side="top" sideOffset={8} align="center" className="max-w-72">
                 {text}
             </TooltipContent>
         </Tooltip>
     );
 }
 
-function ModelPickerNode({ node, selectedKeys, onAdd }: {
-    node: MemberNode; selectedKeys: Set<string>; onAdd: (members: SelectedMember[]) => void;
+function ModelPickerNode({ node, selectedKeys, onAdd, searchKeyword = '' }: {
+    node: MemberNode; selectedKeys: Set<string>; onAdd: (members: SelectedMember[]) => void; searchKeyword?: string;
 }) {
     const t = useTranslations('group');
     const [expanded, setExpanded] = useState(false);
@@ -54,7 +97,14 @@ function ModelPickerNode({ node, selectedKeys, onAdd }: {
     const { Icon, className } = getModelIcon(node.model_name);
     const selected = node.members.filter((member) => selectedKeys.has(member.id)).length;
     const remaining = node.members.filter((member) => !selectedKeys.has(member.id));
-    const keyword = search.trim().toLowerCase();
+    const keyMatchedByOuterSearch = Boolean(
+        searchKeyword
+        && node.members.some((member) => member.key_name.toLowerCase().includes(searchKeyword))
+        && !node.channel_name.toLowerCase().includes(searchKeyword)
+        && !node.model_name.toLowerCase().includes(searchKeyword),
+    );
+    const isExpanded = expanded || keyMatchedByOuterSearch;
+    const keyword = search.trim().toLowerCase() || (keyMatchedByOuterSearch ? searchKeyword : '');
     return (
         <div className="rounded-lg border border-border/50 bg-background">
             <div className="flex items-center gap-2 px-2.5 py-2">
@@ -67,11 +117,11 @@ function ModelPickerNode({ node, selectedKeys, onAdd }: {
                     {remaining.length ? <><Plus className="size-3" />{t('form.allKeys')}</> : <Check className="size-3 text-primary" />}
                 </Button>
                 <Button type="button" variant="ghost" size="xs" className="size-6 p-0"
-                    aria-label={t('form.expandKeys')} aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
-                    <ChevronDownIcon className={cn('size-3.5 transition-transform', expanded && 'rotate-180')} />
+                    aria-label={t('form.expandKeys')} aria-expanded={isExpanded} onClick={() => setExpanded((prev) => !prev)}>
+                    <ChevronDownIcon className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')} />
                 </Button>
             </div>
-            {expanded && <div className="border-t border-border/50">
+            {isExpanded && <div className="border-t border-border/50">
                 {node.members.length > 6 && <div className="p-1.5"><Input value={search} onChange={(event) => setSearch(event.target.value)}
                     aria-label={t('pool.searchKeys')} placeholder={t('pool.searchKeys')} className="h-6 rounded-lg text-xs" /></div>}
                 {node.members.filter((member) => [member.channel_name, member.name, member.key_name].some((value) => value.toLowerCase().includes(keyword))).map((member) => {
@@ -92,7 +142,9 @@ function ModelPickerSection({ grantMembers, selectedKeys, onAdd }: {
     grantMembers: SelectedMember[]; selectedKeys: Set<string>; onAdd: (members: SelectedMember[]) => void;
 }) {
     const t = useTranslations('group');
+    const tCommon = useTranslations('common');
     const [searchKeyword, setSearchKeyword] = useState('');
+    const [openChannels, setOpenChannels] = useState<string[]>([]);
     const normalizedSearch = searchKeyword.trim().toLowerCase();
     const channels = useMemo(() => {
         const byChannel = new Map<number, { id: number; name: string; nodes: MemberNode[] }>();
@@ -109,6 +161,10 @@ function ModelPickerSection({ grantMembers, selectedKeys, onAdd }: {
     const filteredChannels = channels.map((channel) => ({ ...channel, nodes: channel.nodes.filter((node) =>
         [node.channel_name, node.model_name, ...node.members.map((member) => member.key_name)]
             .some((value) => value.toLowerCase().includes(normalizedSearch))) })).filter((channel) => channel.nodes.length);
+    const activeAccordionValues = normalizedSearch
+        ? filteredChannels.map((channel) => 'channel-' + channel.id)
+        : openChannels;
+
     return (
         <div className="rounded-xl border border-border/50 bg-muted/30 flex flex-col min-h-0">
             <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/30 bg-muted/50">
@@ -116,29 +172,50 @@ function ModelPickerSection({ grantMembers, selectedKeys, onAdd }: {
                 <div className="relative w-full max-w-30">
                     <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input value={searchKeyword} onChange={(event) => setSearchKeyword(event.target.value)}
-                        className="h-6 rounded-lg border-border/60 bg-background/70 pl-7 pr-2 text-xs shadow-none focus-visible:border-border/60 focus-visible:ring-0"
+                        className="h-6 rounded-lg border-border/60 bg-background/70 pl-7 pr-2 text-xs shadow-none"
                         aria-label={t('form.searchMembers')} />
                 </div>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-2">
-                <Accordion type="multiple" className="w-full space-y-2">
-                    {filteredChannels.map((channel) => {
-                        const grants = channel.nodes.flatMap((node) => node.members);
-                        const selectedCount = grants.filter((member) => selectedKeys.has(member.id)).length;
-                        return <AccordionItem key={channel.id} value={'channel-' + channel.id}>
-                            <AccordionPrimitive.Header className="rounded-lg bg-muted sticky top-0 z-10 flex px-2 overflow-hidden">
-                                <AccordionPrimitive.Trigger className="flex flex-1 min-w-0 items-center gap-4 py-4 text-left text-sm transition-all outline-none focus-visible:ring-[3px] [&[data-state=open]>svg]:rotate-180">
-                                    <span className="min-w-0 flex-1 truncate">{channel.name}</span>
-                                    <span className="text-xs text-muted-foreground shrink-0">{selectedCount}/{grants.length}</span>
-                                    <ChevronDownIcon className="text-muted-foreground pointer-events-none size-4 shrink-0 transition-transform duration-200" />
-                                </AccordionPrimitive.Trigger>
-                            </AccordionPrimitive.Header>
-                            <AccordionContent className="space-y-1.5 px-2 pt-2">
-                                {channel.nodes.map((node) => <ModelPickerNode key={node.key} node={node} selectedKeys={selectedKeys} onAdd={onAdd} />)}
-                            </AccordionContent>
-                        </AccordionItem>;
-                    })}
-                </Accordion>
+                {filteredChannels.length === 0 ? (
+                    <div className="flex h-full min-h-24 items-center justify-center px-3 text-xs text-muted-foreground">
+                        {normalizedSearch ? tCommon('noMatches') : tCommon('empty')}
+                    </div>
+                ) : (
+                    <Accordion
+                        type="multiple"
+                        value={activeAccordionValues}
+                        onValueChange={(values) => {
+                            if (!normalizedSearch) setOpenChannels(values);
+                        }}
+                        className="w-full space-y-2"
+                    >
+                        {filteredChannels.map((channel) => {
+                            const grants = channel.nodes.flatMap((node) => node.members);
+                            const selectedCount = grants.filter((member) => selectedKeys.has(member.id)).length;
+                            return <AccordionItem key={channel.id} value={'channel-' + channel.id}>
+                                <AccordionPrimitive.Header className="rounded-lg bg-muted sticky top-0 z-10 flex px-2 overflow-hidden">
+                                    <AccordionPrimitive.Trigger className="flex flex-1 min-w-0 items-center gap-4 py-4 text-left text-sm transition-all outline-none focus-visible:ring-[3px] [&[data-state=open]>svg]:rotate-180">
+                                        <span className="min-w-0 flex-1 truncate">{channel.name}</span>
+                                        <span className="text-xs text-muted-foreground shrink-0">{selectedCount}/{grants.length}</span>
+                                        <ChevronDownIcon className="text-muted-foreground pointer-events-none size-4 shrink-0 transition-transform duration-200" />
+                                    </AccordionPrimitive.Trigger>
+                                </AccordionPrimitive.Header>
+                                <AccordionContent className="space-y-1.5 px-2 pt-2">
+                                    {channel.nodes.map((node) => (
+                                        <ModelPickerNode
+                                            key={node.key}
+                                            node={node}
+                                            selectedKeys={selectedKeys}
+                                            onAdd={onAdd}
+                                            searchKeyword={normalizedSearch}
+                                        />
+                                    ))}
+                                </AccordionContent>
+                            </AccordionItem>;
+                        })}
+                    </Accordion>
+                )}
             </div>
         </div>
     );
@@ -252,7 +329,7 @@ export function GroupEditor({
     const [editedName, setGroupName] = useState<string>();
     const [editedMode, setMode] = useState<GroupMode>();
     const [editedKeyStrategy, setKeyStrategy] = useState<GroupKeyStrategy>();
-    const [editedRelay, setRelayConfig] = useState<Partial<GroupRelayConfig>>({});
+    const [editedRelayDrafts, setEditedRelayDrafts] = useState<Partial<Record<keyof GroupRelayConfig, string>>>({});
     const [editedRules, setDraftRules] = useState<GroupMatchRule[]>();
     const [exclusionChanges, setExclusionChanges] = useState(new Map<number, boolean>());
     const [editedMembers, setEditedMembers] = useState<SelectedMember[]>();
@@ -261,7 +338,20 @@ export function GroupEditor({
     const groupName = editedName ?? initial?.name ?? '';
     const mode = editedMode ?? initial?.mode ?? 'manual';
     const keyStrategy = editedKeyStrategy ?? (initial ? initial.key_strategy ?? 'priority' : 'round_robin');
-    const relayConfig = { ...defaultRelayConfig, ...initial?.relay_config, ...editedRelay };
+    const baseRelayConfig: GroupRelayConfig = { ...defaultRelayConfig, ...initial?.relay_config };
+    const relayFieldErrors = new Set<keyof GroupRelayConfig>();
+    const relayConfig: GroupRelayConfig = { ...baseRelayConfig };
+    for (const field of RELAY_FIELDS) {
+        const draft = editedRelayDrafts[field.key];
+        if (draft === undefined) continue;
+        const parsed = parseRelayInt(draft, field.min);
+        if (parsed === null) {
+            relayFieldErrors.add(field.key);
+        } else {
+            relayConfig[field.key] = parsed;
+        }
+    }
+    const relayValid = relayFieldErrors.size === 0;
     const draftRules = editedRules ?? (initial?.match_rules.length ? initial.match_rules : emptyRules);
     const excluded = new Set(initial?.excluded_grant_ids);
     for (const [id, exclude] of exclusionChanges) {
@@ -318,7 +408,7 @@ export function GroupEditor({
     };
 
     const isValid = groupName.trim() !== '' && (initial !== undefined || selectedMembers.length > 0 || rules.length > 0)
-        && previewReady && !removingIds.size;
+        && previewReady && relayValid && !removingIds.size;
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -390,7 +480,12 @@ export function GroupEditor({
                             >
                                 {t('form.autoMatch')}
                             </TabsTrigger>
-                            <TabsTrigger value="relay">{t('form.relay')}</TabsTrigger>
+                            <TabsTrigger
+                                value="relay"
+                                className={cn(!relayValid && 'text-destructive-text dark:text-destructive-text data-[state=active]:text-destructive-text')}
+                            >
+                                {t('form.relay')}
+                            </TabsTrigger>
                         </TabsList>
                         {grants.isError && (
                             <FieldError className="text-xs">
@@ -444,35 +539,40 @@ export function GroupEditor({
 
                         <TabsContent value="relay" className="min-h-0 overflow-y-auto px-1">
                             <div className="space-y-3">
-                                {([
-                                    { title: 'nodeRouting', fields: [
-                                        { key: 'member_max_attempts', label: 'retryCount', hint: 'retryCountHint', min: 1 },
-                                        { key: 'member_cooldown_seconds', label: 'cooldown', hint: 'cooldownHint', min: 1 },
-                                        { key: 'member_affinity_seconds', label: 'affinity', hint: 'affinityHint', min: 0 },
-                                    ] },
-                                    { title: 'requestBackoff', fields: [
-                                        { key: 'key_cooldown_seconds', label: 'keyCooldown', hint: 'keyCooldownHint', min: 1 },
-                                        { key: 'member_retry_interval_seconds', label: 'retryInterval', hint: 'retryIntervalHint', min: 1 },
-                                        { key: 'member_non_stream_response_timeout_seconds', label: 'nonStreamTimeout', hint: 'nonStreamTimeoutHint', min: 1 },
-                                        { key: 'member_stream_first_event_timeout_seconds', label: 'streamTimeout', hint: 'streamTimeoutHint', min: 1 },
-                                    ] },
-                                ] as const).map((section) => (
+                                {RELAY_FIELD_SECTIONS.map((section) => (
                                     <section key={section.title} className="space-y-3 rounded-xl border border-border/50 bg-muted/30 p-3">
                                         <h3 className="text-sm font-medium">{t('form.' + section.title)}</h3>
                                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                            {section.fields.map(({ key, label, hint, min }) => (
-                                                <Field key={key}>
-                                                    <FieldLabel htmlFor={'group-' + key}>
-                                                        {t('form.' + label)}<FieldHelp text={t('form.' + hint)} />
-                                                    </FieldLabel>
-                                                    <Input id={'group-' + key} type="number" inputMode="numeric" min={min} step={1}
-                                                        value={String(relayConfig[key])} className="rounded-xl"
-                                                        onChange={(event) => {
-                                                            const value = Number.parseInt(event.target.value, 10);
-                                                            setRelayConfig((prev) => ({ ...prev, [key]: Number.isFinite(value) && value >= min ? value : min }));
-                                                        }} />
-                                                </Field>
-                                            ))}
+                                            {section.fields.map(({ key, label, hint, min }) => {
+                                                const draftValue = editedRelayDrafts[key] ?? String(baseRelayConfig[key]);
+                                                const invalid = relayFieldErrors.has(key);
+                                                return (
+                                                    <Field key={key}>
+                                                        <FieldLabel htmlFor={'group-' + key}>
+                                                            {t('form.' + label)}<FieldHelp text={t('form.' + hint)} />
+                                                        </FieldLabel>
+                                                        <Input
+                                                            id={'group-' + key}
+                                                            type="text"
+                                                            inputMode="numeric"
+                                                            value={draftValue}
+                                                            aria-invalid={invalid || undefined}
+                                                            className="rounded-xl tabular-nums"
+                                                            onChange={(event) => {
+                                                                setEditedRelayDrafts((prev) => ({ ...prev, [key]: event.target.value }));
+                                                            }}
+                                                            onBlur={() => {
+                                                                const current = editedRelayDrafts[key];
+                                                                if (current === undefined) return;
+                                                                const parsed = parseRelayInt(current, min);
+                                                                if (parsed !== null) {
+                                                                    setEditedRelayDrafts((prev) => ({ ...prev, [key]: String(parsed) }));
+                                                                }
+                                                            }}
+                                                        />
+                                                    </Field>
+                                                );
+                                            })}
                                         </div>
                                     </section>
                                 ))}
