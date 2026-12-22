@@ -23,20 +23,19 @@ export function SettingSystem() {
 
     // 仅记录本地未提交或失败的草稿；未编辑字段直接跟随服务端最新值，避免 30s 轮询覆盖正在输入的内容。
     const [drafts, setDrafts] = useState<Partial<Record<SystemTextKey, string>>>({});
-    const [confirmedValues, setConfirmedValues] = useState<Partial<Record<SystemTextKey, string>>>({});
     const [savingKeys, setSavingKeys] = useState<Set<SystemTextKey>>(new Set());
     const [corsInputValue, setCorsInputValue] = useState('');
 
     const serverValues = useMemo<Record<SystemTextKey, string>>(() => {
         const map = new Map((settings ?? []).map((item) => [item.key, item.value]));
         return {
-            [SettingKey.ProxyURL]: map.get(SettingKey.ProxyURL) ?? confirmedValues[SettingKey.ProxyURL] ?? '',
-            [SettingKey.StatsSaveInterval]: map.get(SettingKey.StatsSaveInterval) ?? confirmedValues[SettingKey.StatsSaveInterval] ?? '',
-            [SettingKey.ModelRefreshInterval]: map.get(SettingKey.ModelRefreshInterval) ?? confirmedValues[SettingKey.ModelRefreshInterval] ?? '',
-            [SettingKey.CORSAllowOrigins]: map.get(SettingKey.CORSAllowOrigins) ?? confirmedValues[SettingKey.CORSAllowOrigins] ?? '',
-            [SettingKey.ModelFilter]: map.get(SettingKey.ModelFilter) ?? confirmedValues[SettingKey.ModelFilter] ?? '',
+            [SettingKey.ProxyURL]: map.get(SettingKey.ProxyURL) ?? '',
+            [SettingKey.StatsSaveInterval]: map.get(SettingKey.StatsSaveInterval) ?? '',
+            [SettingKey.ModelRefreshInterval]: map.get(SettingKey.ModelRefreshInterval) ?? '',
+            [SettingKey.CORSAllowOrigins]: map.get(SettingKey.CORSAllowOrigins) ?? '',
+            [SettingKey.ModelFilter]: map.get(SettingKey.ModelFilter) ?? '',
         };
-    }, [settings, confirmedValues]);
+    }, [settings]);
 
     const proxyUrl = drafts[SettingKey.ProxyURL] ?? serverValues[SettingKey.ProxyURL];
     const statsSaveInterval = drafts[SettingKey.StatsSaveInterval] ?? serverValues[SettingKey.StatsSaveInterval];
@@ -66,7 +65,6 @@ export function SettingSystem() {
             { key, value },
             {
                 onSuccess: () => {
-                    setConfirmedValues((prev) => ({ ...prev, [key]: value }));
                     toast.success(t('saved'));
                     setDrafts((prev) => {
                         if (prev[key] !== value) return prev;
@@ -158,7 +156,8 @@ export function SettingSystem() {
                 </div>
                 <Input
                     value={proxyUrl}
-                    disabled={savingKeys.has(SettingKey.ProxyURL)}
+                    readOnly={savingKeys.has(SettingKey.ProxyURL)}
+                    aria-busy={savingKeys.has(SettingKey.ProxyURL)}
                     onChange={(e) => setFieldDraft(SettingKey.ProxyURL, e.target.value)}
                     onBlur={() => handleSave(SettingKey.ProxyURL, proxyUrl)}
                     onKeyDown={(e) => {
@@ -181,7 +180,8 @@ export function SettingSystem() {
                 <Input
                     type="number"
                     value={statsSaveInterval}
-                    disabled={savingKeys.has(SettingKey.StatsSaveInterval)}
+                    readOnly={savingKeys.has(SettingKey.StatsSaveInterval)}
+                    aria-busy={savingKeys.has(SettingKey.StatsSaveInterval)}
                     onChange={(e) => setFieldDraft(SettingKey.StatsSaveInterval, e.target.value)}
                     onBlur={() => handleSave(SettingKey.StatsSaveInterval, statsSaveInterval)}
                     onKeyDown={(e) => {
@@ -219,7 +219,8 @@ export function SettingSystem() {
                     type="number"
                     min={0}
                     value={modelRefreshInterval}
-                    disabled={savingKeys.has(SettingKey.ModelRefreshInterval)}
+                    readOnly={savingKeys.has(SettingKey.ModelRefreshInterval)}
+                    aria-busy={savingKeys.has(SettingKey.ModelRefreshInterval)}
                     onChange={(e) => setFieldDraft(SettingKey.ModelRefreshInterval, e.target.value)}
                     onBlur={() => handleSave(SettingKey.ModelRefreshInterval, modelRefreshInterval)}
                     onKeyDown={(e) => {
@@ -255,7 +256,8 @@ export function SettingSystem() {
                 </div>
                 <Input
                     value={modelFilter}
-                    disabled={savingKeys.has(SettingKey.ModelFilter)}
+                    readOnly={savingKeys.has(SettingKey.ModelFilter)}
+                    aria-busy={savingKeys.has(SettingKey.ModelFilter)}
                     onChange={(e) => setFieldDraft(SettingKey.ModelFilter, e.target.value)}
                     onBlur={() => handleSave(SettingKey.ModelFilter, modelFilter)}
                     onKeyDown={(e) => {
@@ -342,7 +344,7 @@ export function SettingSystem() {
                                             disabled={savingKeys.has(SettingKey.CORSAllowOrigins)}
                                             onClick={() => handleRemoveCorsOrigin(origin)}
                                             className="shrink-0 text-muted-foreground transition-colors hover:text-destructive-text disabled:opacity-50"
-                                            aria-label={`${tCommon('close')}: ${origin}`}
+                                            aria-label={`${tCommon('remove')}: ${origin}`}
                                         >
                                             <X className="size-4" />
                                         </button>

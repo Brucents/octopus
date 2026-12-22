@@ -201,3 +201,84 @@ func TestRequestStateStoresValidJSONForOversizedImageRequestAndResponse(t *testi
 		t.Fatalf("expected revised_prompt preserved in stored response payload")
 	}
 }
+
+func TestParseDataBase64URLHandlesExpandingUnicodeWithoutPanic(t *testing.T) {
+	// U+023A (Ⱥ, UTF-8 2 bytes) 在 Go strings.ToLower 中变为 U+2C65 (ⱥ, UTF-8 3 bytes)。
+	// 若复用 strings.ToLower 的字节偏移切片原串，这里会触发 slice bounds out of range panic。
+	mimePart := strings.Repeat("\u023a", 55)
+	payload := strings.Repeat("AbCdEf0123456789+/", 20)
+	rawURL := "DATA:" + mimePart + ";BASE64," + payload
+
+	mime, payloadLen, ok := parseDataBase64URL(rawURL)
+	if !ok {
+		t.Fatalf("expected data URL to be parsed")
+	}
+	if mime != mimePart {
+		t.Fatalf("expected mime=%q, got %q", mimePart, mime)
+	}
+	if payloadLen != len(payload) {
+		t.Fatalf("expected payloadLen=%d, got %d", len(payload), payloadLen)
+	}
+}
+
+func TestCompactPayloadForLogWhitespaceOnlyDoesNotMarkTruncated(t *testing.T) {
+	// 仅靠去除格式化空白即可收敛到预算内，未丢弃任何内容时 truncated 应为 false。
+	raw := "{\n" + strings.Repeat(" ", 4096) + `"model": "gpt-4o",` + "\n" + strings.Repeat(" ", 4096) + `"messages": [{"role": "user", "content": "hi"}]` + "\n}"
+	got, truncated := compactPayloadForLog(raw, 1024)
+	if truncated {
+		t.Fatalf("expected truncated=false when only formatting whitespace was removed, got=%s", got)
+	}
+	if len(got) > 1024 || !json.Valid([]byte(got)) {
+		t.Fatalf("expected valid compact JSON <= 1024 bytes, got len=%d: %s", len(got), got)
+	}
+}
+
+func TestCompactPayloadForLogBoundsHugeNodeCountToValidSummary(t *testing.T) {
+	// 构造超过 512 KiB 且超过节点上限的超大对象数组，验证受控预算回退到合法 JSON 摘要而不放大内存。
+	var b strings.Builder
+	b.WriteString(`{"items":[`)
+	for i := 0; i < 80000; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"k":1}`)
+	}
+	b.WriteString(`]}`)
+
+	got, truncated := compactPayloadForLog(b.String(), maxPayloadBytes)
+	if !truncated {
+		t.Fatalf("expected truncated=true for huge node count payload")
+	}
+	if len(got) > maxPayloadBytes {
+		t.Fatalf("expected <= %d bytes, got %d", maxPayloadBytes, len(got))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatalf("expected valid JSON summary, got err=%v content=%s", err, got)
+	}
+	if parsed["_truncated"] != true {
+		t.Fatalf("expected _truncated=true in summary, got %+v", parsed)
+	}
+}
+
+func TestCompactPayloadForLogAnthropicDataBeforeTypePreservesMediaType(t *testing.T) {
+	bigBase64 := strings.Repeat("ZyXwVu9876543210+/", 35000)
+	raw := fmt.Sprintf(
+		`{"model":"claude-sonnet-4","messages":[{"role":"user","content":[{"type":"image","source":{"data":"%s","media_type":"image/webp","type":"base64"}},{"type":"text","text":"tail"}]}]}`,
+		bigBase64,
+	)
+
+	got, truncated := compactPayloadForLog(raw, maxPayloadBytes)
+	if !truncated {
+		t.Fatalf("expected truncated=true")
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("expected valid JSON, got %s", got)
+	}
+	if !strings.Contains(got, "[omitted base64 (image/webp),") {
+		t.Fatalf("expected media_type preserved even when data precedes type, got %s", got)
+	}
+	if !strings.Contains(got, `"tail"`) {
+		t.Fatalf("expected tail prompt preserved")
+	}
+}

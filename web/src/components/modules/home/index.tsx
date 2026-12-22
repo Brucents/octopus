@@ -42,6 +42,9 @@ export function HomeActions() {
     const [isStaged, setIsStaged] = useState(false); // 为真时屏外挂载正文副本供截图, 期间分享按钮转为加载态。
     const [preview, setPreview] = useState<{ url: string; blob: Blob } | null>(null); // url 用于展示, blob 用于复制和下载。
     const stageRef = useRef<HTMLDivElement>(null); // 屏外副本的根节点, 截图取材于此。
+    const shareButtonRef = useRef<HTMLButtonElement>(null);
+    const previewDialogRef = useRef<HTMLDivElement>(null);
+    const wasPreviewOpenRef = useRef(false);
 
     // 预览关闭或组件卸载时释放临时对象 URL。
     useEffect(() => () => {
@@ -91,11 +94,58 @@ export function HomeActions() {
     };
 
     useEffect(() => {
-        if (!preview) return;
+        if (!preview) {
+            if (!wasPreviewOpenRef.current) return;
+            wasPreviewOpenRef.current = false;
+            const frame = window.requestAnimationFrame(() => {
+                if (shareButtonRef.current?.isConnected) {
+                    shareButtonRef.current.focus();
+                }
+            });
+            return () => window.cancelAnimationFrame(frame);
+        }
+        wasPreviewOpenRef.current = true;
+
+        const getFocusables = () =>
+            Array.from(
+                previewDialogRef.current?.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                ) ?? []
+            );
+
+        const initialFocusables = getFocusables();
+        if (initialFocusables.length > 0) {
+            initialFocusables[0]?.focus();
+        } else {
+            previewDialogRef.current?.focus();
+        }
+
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
                 setPreview(null);
+                return;
+            }
+            if (event.key === 'Tab') {
+                const elements = getFocusables();
+                if (elements.length === 0) {
+                    event.preventDefault();
+                    previewDialogRef.current?.focus();
+                    return;
+                }
+                const first = elements[0]!;
+                const last = elements[elements.length - 1]!;
+                const current = document.activeElement as HTMLElement | null;
+                if (!current || !previewDialogRef.current?.contains(current)) {
+                    event.preventDefault();
+                    (event.shiftKey ? last : first).focus();
+                } else if (event.shiftKey && current === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && current === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
             }
         };
         document.addEventListener('keydown', handleKeyDown);
@@ -121,6 +171,7 @@ export function HomeActions() {
             </button>
 
             <button
+                ref={shareButtonRef}
                 type="button"
                 onClick={() => setIsStaged(true)}
                 disabled={isStaged}
@@ -157,13 +208,15 @@ export function HomeActions() {
 
             {preview && (
                 <div
+                    ref={previewDialogRef}
                     role="dialog"
                     aria-modal="true"
                     aria-label={t('share')}
+                    tabIndex={-1}
                     onClick={(event) => {
                         if (event.target === event.currentTarget) setPreview(null);
                     }}
-                    className="fixed inset-0 z-60 flex flex-col items-center justify-center gap-3 bg-background/95 p-4 backdrop-blur-sm"
+                    className="fixed inset-0 z-60 flex flex-col items-center justify-center gap-3 bg-background/95 p-4 backdrop-blur-sm outline-none"
                 >
                     <img
                         src={preview.url}
@@ -183,8 +236,8 @@ export function HomeActions() {
                         <button
                             type="button"
                             onClick={handleDownloadImage}
-                            aria-label={t('share')}
-                            title={t('share')}
+                            aria-label={tCommon('download')}
+                            title={tCommon('download')}
                             className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
                         >
                             <Download className="size-4" />

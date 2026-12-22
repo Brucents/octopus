@@ -17,13 +17,11 @@ export function SettingLLMPrice() {
     const { data: lastUpdateTime } = useLastUpdateTime();
 
     const [intervalDraft, setIntervalDraft] = useState<string | undefined>(undefined);
-    const [confirmedInterval, setConfirmedInterval] = useState('');
     const [isSavingInterval, setIsSavingInterval] = useState(false);
     const [confirmRebuild, setConfirmRebuild] = useState(false);
     const [rebuildCountdown, setRebuildCountdown] = useState(0);
 
-    const serverInterval = settings?.find((s) => s.key === SettingKey.ModelInfoUpdateInterval)?.value
-        ?? confirmedInterval;
+    const serverInterval = settings?.find((s) => s.key === SettingKey.ModelInfoUpdateInterval)?.value ?? '';
     const updateInterval = intervalDraft ?? serverInterval;
 
     useEffect(() => {
@@ -44,7 +42,6 @@ export function SettingLLMPrice() {
             { key: SettingKey.ModelInfoUpdateInterval, value },
             {
                 onSuccess: () => {
-                    setConfirmedInterval(value);
                     toast.success(t('saved'));
                     setIntervalDraft((prev) => (prev === value ? undefined : prev));
                 },
@@ -108,7 +105,8 @@ export function SettingLLMPrice() {
                 <Input
                     type="number"
                     value={updateInterval}
-                    disabled={isSavingInterval}
+                    readOnly={isSavingInterval}
+                    aria-busy={isSavingInterval}
                     onChange={(e) => setIntervalDraft(e.target.value)}
                     onBlur={() => handleSave(updateInterval)}
                     onKeyDown={(e) => {

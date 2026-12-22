@@ -44,9 +44,17 @@ function ChannelCardSurface({
 
     return (
         <div className={cn('relative', isOpen && 'invisible pointer-events-none')}>
-            <MorphingDialogTrigger className="w-full" aria-label={channel.channel_name}>
+            <MorphingDialogTrigger
+                className="w-full"
+                aria-label={channel.channel_name}
+                onClick={onOpen}
+                onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        onOpen();
+                    }
+                }}
+            >
                 <article
-                    onClickCapture={onOpen}
                     className="flex flex-col gap-4 rounded-3xl border border-border bg-card text-card-foreground p-4"
                 >
                     <header className="flex items-center justify-between gap-2">

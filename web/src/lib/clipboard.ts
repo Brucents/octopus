@@ -14,20 +14,27 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     }
 
     if (typeof document !== 'undefined') {
+        const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const textarea = document.createElement('textarea');
         textarea.value = text;
         textarea.setAttribute('readonly', '');
         textarea.style.position = 'fixed';
         textarea.style.top = '-9999px';
+        textarea.style.left = '-9999px';
         textarea.style.opacity = '0';
         document.body.appendChild(textarea);
-        textarea.select();
         try {
+            textarea.focus({ preventScroll: true });
+            textarea.select();
+            textarea.setSelectionRange(0, text.length);
             if (document.execCommand('copy')) {
                 return;
             }
         } finally {
             document.body.removeChild(textarea);
+            if (previousFocus?.isConnected) {
+                previousFocus.focus({ preventScroll: true });
+            }
         }
     }
 

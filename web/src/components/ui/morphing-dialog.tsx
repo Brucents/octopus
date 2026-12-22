@@ -303,11 +303,13 @@ function MorphingDialogContent({
 
     registerOpenDialog(uniqueId);
 
-    const focusable = getFocusableElements(containerRef.current);
-    if (focusable.length > 0) {
-      focusable[0]?.focus();
-    } else {
-      containerRef.current?.focus();
+    if (!containerRef.current?.contains(document.activeElement)) {
+      const focusable = getFocusableElements(containerRef.current);
+      if (focusable.length > 0) {
+        focusable[0]?.focus();
+      } else {
+        containerRef.current?.focus();
+      }
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -323,7 +325,24 @@ function MorphingDialogContent({
 
       if (event.key === 'Tab') {
         const currentActive = document.activeElement as HTMLElement | null;
-        if (currentActive?.closest('[data-slot="select-content"], [data-slot="popover-content"]')) {
+        const activeOverlay = currentActive?.closest<HTMLElement>(
+          '[data-slot="select-content"], [data-slot="popover-content"]'
+        );
+        if (activeOverlay) {
+          const overlayElements = getFocusableElements(activeOverlay);
+          if (overlayElements.length === 0) {
+            event.preventDefault();
+            return;
+          }
+          const overlayFirst = overlayElements[0]!;
+          const overlayLast = overlayElements[overlayElements.length - 1]!;
+          if (event.shiftKey && currentActive === overlayFirst) {
+            event.preventDefault();
+            overlayLast.focus();
+          } else if (!event.shiftKey && currentActive === overlayLast) {
+            event.preventDefault();
+            overlayFirst.focus();
+          }
           return;
         }
 

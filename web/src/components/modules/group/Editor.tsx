@@ -93,6 +93,7 @@ function ModelPickerNode({ node, selectedKeys, onAdd, searchKeyword = '' }: {
 }) {
     const t = useTranslations('group');
     const [expanded, setExpanded] = useState(false);
+    const [collapsedForSearch, setCollapsedForSearch] = useState<string | null>(null);
     const [search, setSearch] = useState('');
     const { Icon, className } = getModelIcon(node.model_name);
     const selected = node.members.filter((member) => selectedKeys.has(member.id)).length;
@@ -103,7 +104,16 @@ function ModelPickerNode({ node, selectedKeys, onAdd, searchKeyword = '' }: {
         && !node.channel_name.toLowerCase().includes(searchKeyword)
         && !node.model_name.toLowerCase().includes(searchKeyword),
     );
-    const isExpanded = expanded || keyMatchedByOuterSearch;
+    const isExpanded = keyMatchedByOuterSearch
+        ? collapsedForSearch !== searchKeyword
+        : expanded;
+    const handleToggleExpand = () => {
+        if (keyMatchedByOuterSearch) {
+            setCollapsedForSearch((prev) => (prev === searchKeyword ? null : searchKeyword));
+        } else {
+            setExpanded((prev) => !prev);
+        }
+    };
     const keyword = search.trim().toLowerCase() || (keyMatchedByOuterSearch ? searchKeyword : '');
     return (
         <div className="rounded-lg border border-border/50 bg-background">
@@ -117,7 +127,7 @@ function ModelPickerNode({ node, selectedKeys, onAdd, searchKeyword = '' }: {
                     {remaining.length ? <><Plus className="size-3" />{t('form.allKeys')}</> : <Check className="size-3 text-primary" />}
                 </Button>
                 <Button type="button" variant="ghost" size="xs" className="size-6 p-0"
-                    aria-label={t('form.expandKeys')} aria-expanded={isExpanded} onClick={() => setExpanded((prev) => !prev)}>
+                    aria-label={t('form.expandKeys')} aria-expanded={isExpanded} onClick={handleToggleExpand}>
                     <ChevronDownIcon className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')} />
                 </Button>
             </div>

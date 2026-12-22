@@ -107,7 +107,7 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
     };
 
     const handleDeleteClick = () => {
-        closeEdit();
+        if (isEditOpen) closeEdit();
         setConfirmDelete(true);
     };
     const handleCancelDelete = () => setConfirmDelete(false);

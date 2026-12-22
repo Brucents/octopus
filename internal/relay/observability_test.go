@@ -676,3 +676,40 @@ func TestManualModeExhaustedActionAndMidRequestModeSwitch(t *testing.T) {
 		t.Fatalf("final failover attempt mismatch: %+v", last)
 	}
 }
+
+// TestDisabledPrimaryRaceWithFailedSecondNodeMarksThirdNodeFailover 验证首选实时停用且次节点已在失败排除集时，第三节点仍标记为 failover。
+func TestDisabledPrimaryRaceWithFailedSecondNodeMarksThirdNodeFailover(t *testing.T) {
+	setupForwardDB(t)
+
+	serverA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeForwardSuccess(w) }))
+	defer serverA.Close()
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeForwardSuccess(w) }))
+	defer serverB.Close()
+	serverC := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeForwardSuccess(w) }))
+	defer serverC.Close()
+
+	chA := createForwardChannel(t, "A", serverA.URL, 1)
+	chB := createForwardChannel(t, "B", serverB.URL, 1)
+	chC := createForwardChannel(t, "C", serverC.URL, 1)
+	group := createForwardGroup(t, "three-node-race", model.GroupKeyStrategyPriority, chA.ID, chB.ID, chC.ID)
+
+	// 保留停用前的 group 快照（A.Available 仍为 true），随后实时停用渠道 A，同时模拟 B 已在 excludeNodes 中（例如亲和节点失败后）。
+	staleGroup := group
+	detailA, err := op.ChannelDetailGet(chA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailA.Enabled = false
+	if _, err := op.ChannelUpdate(&detailA, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	excludeNodes := map[int]bool{staleGroup.Items[1].ChannelModelID: true}
+	selection := selectGroupTarget(staleGroup, map[int]bool{}, map[int]bool{}, excludeNodes, map[int]time.Time{}, "req_race", 2)
+	if selection.exhausted || selection.channel.ID != chC.ID {
+		t.Fatalf("expected channel C selected, got %+v", selection)
+	}
+	if selection.routeSource != routeSourceFailover {
+		t.Fatalf("expected route_source=failover when B failed and A was disabled mid-flight, got %q", selection.routeSource)
+	}
+}

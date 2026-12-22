@@ -59,7 +59,7 @@ type RouteFailureDecision struct {
 	KeyAction          string // "" | "invalid" | "cooling"
 	GrantAction        string // "" | "cooldown"
 	NodeAction         string // "" | "circuit_open" | "probe_failed"
-	RouteAction        string // "retry_same_node" | "failover_next_node" | "manual_retry_backoff" | "node_circuit_open" | "probe_failed" | "ignored"
+	RouteAction        string // "retry_same_node" | "failover_next_node" | "manual_retry_backoff" | "circuit_open" | "probe_failed" | "ignored"
 	DecisionReason     string
 	CooldownUntil      int64
 	IsProbe            bool
@@ -292,6 +292,7 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 	now := nowTime.UnixMilli()
 	nodes := orderedNodes(group.Items)
 	retryCap := time.Duration(group.RelayConfig.MemberRetryIntervalSeconds) * time.Second
+	disabledNodes := make(map[int]bool)
 
 	tryNode := func(node routeNode, cooling bool, source string) (routeSelection, bool) {
 		if len(node.items) == 0 {
@@ -317,6 +318,7 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 				channel, err := op.ChannelGet(grant.ChannelModel.ChannelID)
 				if err != nil || !channel.Enabled {
 					excludeNodes[node.id] = true
+					disabledNodes[node.id] = true
 					return routeSelection{}, false
 				}
 				if !untriedOnly {
@@ -408,9 +410,9 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 	}
 
 	// 找到当前配置中首个拥有可用成员的节点作为首选节点，避免静态禁用渠道排首位时误报为故障转移。
-	findPrimaryNodeID := func(skipExcluded bool) int {
+	findPrimaryNodeID := func(skipDisabled bool) int {
 		for _, node := range nodes {
-			if skipExcluded && excludeNodes[node.id] {
+			if skipDisabled && disabledNodes[node.id] {
 				continue
 			}
 			for _, item := range node.items {
@@ -473,8 +475,8 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 			}
 			return selection
 		}
-		// 若首选节点在实时校验中发现渠道已停用，将首选资格顺延至下一个配置可用节点。
-		if node.id == primaryNodeID && excludeNodes[node.id] {
+		// 若首选节点在实时校验中发现渠道已停用，仅跳过实时停用节点顺延首选资格，不跳过此前失败的候选节点。
+		if node.id == primaryNodeID && disabledNodes[node.id] {
 			primaryNodeID = findPrimaryNodeID(true)
 		}
 	}

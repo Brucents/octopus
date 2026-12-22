@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Check, Loader, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useTranslations } from 'use-intl';
@@ -77,13 +78,60 @@ export function ModelEditOverlay({
     onSave,
 }: ModelEditOverlayProps) {
     const t = useTranslations('model.overlay');
+    const formRef = useRef<HTMLFormElement | null>(null);
+
+    useEffect(() => {
+        const form = formRef.current;
+        if (!form) return;
+
+        const getFocusables = () =>
+            Array.from(
+                form.querySelectorAll<HTMLElement>(
+                    'input:not([disabled]):not([type="hidden"]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )
+            );
+
+        if (!form.contains(document.activeElement)) {
+            const elements = getFocusables();
+            (elements[0] ?? form).focus();
+        }
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Tab') return;
+            const elements = getFocusables();
+            if (elements.length === 0) {
+                event.preventDefault();
+                form.focus();
+                return;
+            }
+            const first = elements[0]!;
+            const last = elements[elements.length - 1]!;
+            const current = document.activeElement as HTMLElement | null;
+            if (!current || !form.contains(current)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            } else if (event.shiftKey && current === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && current === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, []);
+
     return (
         <motion.form
             role="dialog"
             aria-modal="true"
             aria-label={modelName}
+            tabIndex={-1}
             layoutId={layoutId}
             ref={(node) => {
+                formRef.current = node;
                 if (node && onHeightChange) {
                     onHeightChange(node.offsetHeight);
                 }
@@ -92,7 +140,7 @@ export function ModelEditOverlay({
                 event.preventDefault();
                 if (!isPending) onSave();
             }}
-            className="flex flex-col bg-card p-5 rounded-3xl border border-border shadow-xl"
+            className="flex flex-col bg-card p-5 rounded-3xl border border-border shadow-xl outline-none"
             transition={{ type: 'spring', stiffness: 400, damping: 30 }}
         >
             <h3 className="text-sm font-semibold text-card-foreground line-clamp-1 mb-3">

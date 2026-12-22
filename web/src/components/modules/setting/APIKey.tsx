@@ -121,8 +121,10 @@ function APIKeyForm({ title, apiKey, isPending, submitLabel, onSubmit, onClose }
     const handleTimeBlur = () => {
         if (!expireDateDraft) return;
         const normalized = normalizeHHmm(expireTimeDraft);
-        setExpireTimeDraft(normalized);
-        setExpireEdited(true);
+        if (normalized !== expireTimeDraft) {
+            setExpireTimeDraft(normalized);
+            setExpireEdited(true);
+        }
     };
 
     const handleToggleNeverExpire = () => {
@@ -482,6 +484,7 @@ function APIKeyKeyItem({
     now: number;
 }) {
     const t = useTranslations('setting');
+    const tCommon = useTranslations('common');
     const tDashboard = useTranslations('apiKeyDashboard');
     const tChannel = useTranslations('channel.stats');
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -526,8 +529,8 @@ function APIKeyKeyItem({
 
                 <MorphingDialog>
                     <MorphingDialogTrigger
-                        aria-label={t('apiKey.form.save')}
-                        title={t('apiKey.form.save')}
+                        aria-label={tCommon('edit')}
+                        title={tCommon('edit')}
                         className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
                     >
                         <Pencil className="size-4" />
@@ -559,7 +562,8 @@ function APIKeyKeyItem({
                     <motion.button
                         type="button"
                         layoutId={deleteLayoutId}
-                        aria-label={t('apiKey.form.confirm')}
+                        aria-label={tCommon('delete')}
+                        title={tCommon('delete')}
                         onClick={() => setConfirmDelete(true)}
                         className="flex size-8 items-center justify-center rounded-lg bg-destructive/10 text-destructive-text transition-colors hover:bg-destructive hover:text-destructive-foreground"
                     >

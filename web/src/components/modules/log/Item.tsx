@@ -211,8 +211,16 @@ function formatFailurePhase(phase: string | undefined, t: ReturnType<typeof useT
         case 'canceled':
         case 'interrupted':
             return '';
+        case 'prepare_request':
+            return t('phasePrepareRequest');
         case 'build_outbound':
             return t('phaseBuildOutbound');
+        case 'downstream_write':
+            return t('phaseDownstreamWrite');
+        case 'stream_midway':
+            return t('phaseStreamMidway');
+        case 'panic':
+            return t('phasePanic');
         default:
             return phase;
     }

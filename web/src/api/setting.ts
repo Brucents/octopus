@@ -55,7 +55,19 @@ export function useSetSetting() {
     return useMutation({
         mutationFn: (data: Setting) =>
             apiRequest<Setting>('/api/v1/setting/set', { method: 'POST', body: data }),
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['settings', 'list'] }),
+        onSuccess: (_result, variables) => {
+            queryClient.setQueryData<Setting[]>(['settings', 'list'], (prev) => {
+                if (!prev) return [{ key: variables.key, value: variables.value }];
+                const exists = prev.some((item) => item.key === variables.key);
+                if (exists) {
+                    return prev.map((item) =>
+                        item.key === variables.key ? { ...item, value: variables.value } : item
+                    );
+                }
+                return [...prev, { key: variables.key, value: variables.value }];
+            });
+            void queryClient.invalidateQueries({ queryKey: ['settings', 'list'] });
+        },
     });
 }
 

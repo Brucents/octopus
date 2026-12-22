@@ -446,8 +446,8 @@ export function ChannelStats({ channel, onEdit }: {
                         <button
                             type="button"
                             onClick={handleDownloadImage}
-                            aria-label={tToolbar('share')}
-                            title={tToolbar('share')}
+                            aria-label={tCommon('download')}
+                            title={tCommon('download')}
                             className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
                         >
                             <Download className="size-4" />
