@@ -19,11 +19,77 @@ import { cn } from '@/lib/utils';
 import { XIcon } from 'lucide-react';
 import useClickOutside from '@/hooks/useClickOutside';
 
+// 全局弹窗栈与滚动锁所有者集合，确保嵌套弹窗仅由最顶层处理 Esc/焦点/外部点击，且卸载时不泄露 body 滚动锁。
+const openDialogStack: string[] = [];
+const scrollLockOwners = new Set<string>();
+
+function registerOpenDialog(id: string) {
+  if (!openDialogStack.includes(id)) {
+    openDialogStack.push(id);
+  }
+  scrollLockOwners.add(id);
+  document.body.classList.add('overflow-hidden');
+}
+
+function unregisterOpenDialog(id: string) {
+  const index = openDialogStack.lastIndexOf(id);
+  if (index !== -1) {
+    openDialogStack.splice(index, 1);
+  }
+  scrollLockOwners.delete(id);
+  if (scrollLockOwners.size === 0) {
+    document.body.classList.remove('overflow-hidden');
+  }
+}
+
+function isTopDialog(id: string) {
+  return openDialogStack.length > 0 && openDialogStack[openDialogStack.length - 1] === id;
+}
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  const selector = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest('[inert], [aria-hidden="true"]')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;
+  });
+}
+
+function hasBlockingOverlayAbove(container: HTMLElement | null): boolean {
+  const activeElement = document.activeElement as HTMLElement | null;
+  const openOverlays = document.querySelectorAll<HTMLElement>(
+    '[data-slot="select-content"][data-state="open"], [data-slot="popover-content"][data-state="open"]'
+  );
+  for (const overlay of openOverlays) {
+    if (activeElement && overlay.contains(activeElement)) return true;
+    if (container && (container.compareDocumentPosition(overlay) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export type MorphingDialogContextType = {
   isOpen: boolean;
   setIsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   uniqueId: string;
   triggerRef: React.RefObject<HTMLDivElement | null>;
+  lastTriggerElementRef: React.RefObject<HTMLElement | null>;
+  hasTitle: boolean;
+  setHasTitle: React.Dispatch<React.SetStateAction<boolean>>;
+  hasDescription: boolean;
+  setHasDescription: React.Dispatch<React.SetStateAction<boolean>>;
 };
 
 const MorphingDialogContext =
@@ -49,8 +115,33 @@ function MorphingDialogProvider({
   transition,
 }: MorphingDialogProviderProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [hasTitle, setHasTitle] = useState(false);
+  const [hasDescription, setHasDescription] = useState(false);
   const uniqueId = useId();
-  const triggerRef = useRef<HTMLDivElement>(null!);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const lastTriggerElementRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  // 弹窗从打开变为关闭时，在 Provider 侧恢复焦点（不受 Content 退出卸载影响）。
+  useEffect(() => {
+    if (isOpen) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+
+    const frame = window.requestAnimationFrame(() => {
+      const target = triggerRef.current?.isConnected && triggerRef.current.tabIndex >= 0
+        ? triggerRef.current
+        : lastTriggerElementRef.current;
+      if (target?.isConnected) {
+        target.focus();
+      }
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [isOpen]);
 
   const contextValue = useMemo(
     () => ({
@@ -58,8 +149,13 @@ function MorphingDialogProvider({
       setIsOpen,
       uniqueId,
       triggerRef,
+      lastTriggerElementRef,
+      hasTitle,
+      setHasTitle,
+      hasDescription,
+      setHasDescription,
     }),
-    [isOpen, uniqueId]
+    [isOpen, uniqueId, hasTitle, hasDescription]
   );
 
   return (
@@ -87,6 +183,10 @@ export type MorphingDialogTriggerProps = {
   className?: string;
   style?: React.CSSProperties;
   triggerRef?: React.RefObject<HTMLDivElement>;
+  'aria-label'?: string;
+  title?: string;
+  onClick?: React.MouseEventHandler<HTMLDivElement>;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
 };
 
 function MorphingDialogTrigger({
@@ -94,21 +194,39 @@ function MorphingDialogTrigger({
   className,
   style,
   triggerRef: triggerRefProp,
+  'aria-label': ariaLabel,
+  title,
+  onClick: onClickProp,
+  onKeyDown: onKeyDownProp,
 }: MorphingDialogTriggerProps) {
-  const { setIsOpen, isOpen, uniqueId, triggerRef } = useMorphingDialog();
+  const { setIsOpen, isOpen, uniqueId, triggerRef, lastTriggerElementRef } = useMorphingDialog();
 
-  const handleClick = useCallback(() => {
-    setIsOpen(!isOpen);
-  }, [isOpen, setIsOpen]);
+  const handleClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      onClickProp?.(event);
+      if (event.defaultPrevented) return;
+      if (!isOpen) {
+        lastTriggerElementRef.current = event.currentTarget;
+      }
+      setIsOpen(!isOpen);
+    },
+    [isOpen, lastTriggerElementRef, onClickProp, setIsOpen]
+  );
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      onKeyDownProp?.(event);
+      if (event.defaultPrevented) return;
+      if (event.target !== event.currentTarget) return;
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
+        if (!isOpen) {
+          lastTriggerElementRef.current = event.currentTarget;
+        }
         setIsOpen(!isOpen);
       }
     },
-    [isOpen, setIsOpen]
+    [isOpen, lastTriggerElementRef, onKeyDownProp, setIsOpen]
   );
 
   // Important: when dialog is open, framer-motion shared-layout can temporarily
@@ -136,10 +254,11 @@ function MorphingDialogTrigger({
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       style={style}
+      title={title}
       aria-haspopup='dialog'
       aria-expanded={isOpen}
       aria-controls={`motion-ui-morphing-dialog-content-${uniqueId}`}
-      aria-label={`Open dialog ${uniqueId}`}
+      aria-label={ariaLabel}
       role='button'
       tabIndex={0}
     >
@@ -153,6 +272,7 @@ export type MorphingDialogContentProps = {
   className?: string;
   style?: React.CSSProperties;
   dismissOnClickOutside?: boolean;
+  'aria-label'?: string;
 };
 
 function MorphingDialogContent({
@@ -160,30 +280,76 @@ function MorphingDialogContent({
   className,
   style,
   dismissOnClickOutside = true,
+  'aria-label': ariaLabel,
 }: MorphingDialogContentProps) {
-  const { setIsOpen, isOpen, uniqueId, triggerRef } = useMorphingDialog();
-  const containerRef = useRef<HTMLDivElement>(null!);
-  const firstFocusableElementRef = useRef<HTMLElement | null>(null);
-  const lastFocusableElementRef = useRef<HTMLElement | null>(null);
+  const {
+    setIsOpen,
+    isOpen,
+    uniqueId,
+    lastTriggerElementRef,
+    hasTitle,
+    hasDescription,
+  } = useMorphingDialog();
+  const containerRef = useRef<HTMLDivElement>(null);
 
+  // 打开时注册到顶层栈并锁定滚动；关闭开始或卸载时立刻注销，退出动画期间不再抢占 Esc/焦点。
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsOpen(false);
-      }
-      if (event.key === 'Tab') {
-        if (!firstFocusableElementRef.current || !lastFocusableElementRef.current) return;
+    if (!isOpen) return;
 
-        if (event.shiftKey) {
-          if (document.activeElement === firstFocusableElementRef.current) {
-            event.preventDefault();
-            lastFocusableElementRef.current.focus();
-          }
-        } else {
-          if (document.activeElement === lastFocusableElementRef.current) {
-            event.preventDefault();
-            firstFocusableElementRef.current.focus();
-          }
+    const activeElement = document.activeElement as HTMLElement | null;
+    if (activeElement && !containerRef.current?.contains(activeElement)) {
+      lastTriggerElementRef.current = activeElement;
+    }
+
+    registerOpenDialog(uniqueId);
+
+    const focusable = getFocusableElements(containerRef.current);
+    if (focusable.length > 0) {
+      focusable[0]?.focus();
+    } else {
+      containerRef.current?.focus();
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isTopDialog(uniqueId)) return;
+
+      if (event.key === 'Escape') {
+        if (event.defaultPrevented) return;
+        if (hasBlockingOverlayAbove(containerRef.current)) return;
+        event.preventDefault();
+        setIsOpen(false);
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const currentActive = document.activeElement as HTMLElement | null;
+        if (currentActive?.closest('[data-slot="select-content"], [data-slot="popover-content"]')) {
+          return;
+        }
+
+        const elements = getFocusableElements(containerRef.current);
+        if (elements.length === 0) {
+          event.preventDefault();
+          containerRef.current?.focus();
+          return;
+        }
+
+        const first = elements[0]!;
+        const last = elements[elements.length - 1]!;
+        const inside = currentActive ? containerRef.current?.contains(currentActive) : false;
+
+        if (!inside) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
+
+        if (event.shiftKey && currentActive === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && currentActive === last) {
+          event.preventDefault();
+          first.focus();
         }
       }
     };
@@ -192,47 +358,30 @@ function MorphingDialogContent({
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      unregisterOpenDialog(uniqueId);
     };
-  }, [setIsOpen]);
-
-  useEffect(() => {
-    if (isOpen) {
-      document.body.classList.add('overflow-hidden');
-      const focusableElements = containerRef.current?.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
-      if (focusableElements && focusableElements.length > 0) {
-        firstFocusableElementRef.current = focusableElements[0] as HTMLElement;
-        lastFocusableElementRef.current = focusableElements[focusableElements.length - 1] as HTMLElement;
-        (focusableElements[0] as HTMLElement).focus();
-      }
-    } else {
-      document.body.classList.remove('overflow-hidden');
-      triggerRef.current?.focus();
-    }
-  }, [isOpen, triggerRef]);
+  }, [isOpen, lastTriggerElementRef, setIsOpen, uniqueId]);
 
   useClickOutside(
     containerRef,
     () => {
-      if (isOpen && dismissOnClickOutside) {
+      if (isOpen && dismissOnClickOutside && isTopDialog(uniqueId)) {
         setIsOpen(false);
       }
     },
     (event) => {
+      if (!isTopDialog(uniqueId)) {
+        return true;
+      }
       const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-slot="select-content"]')) {
+      if (target?.closest('[data-slot="select-content"], [data-slot="popover-content"]')) {
         return true;
       }
-      const openSelectContent = document.querySelector('[data-slot="select-content"]');
-      if (openSelectContent) {
+      const otherDialog = target?.closest<HTMLElement>('[data-slot="morphing-dialog-content"]');
+      if (otherDialog && otherDialog !== containerRef.current) {
         return true;
       }
-      if (target?.closest('[data-slot="popover-content"]')) {
-        return true;
-      }
-      const openPopoverContent = document.querySelector('[data-slot="popover-content"]');
-      if (openPopoverContent) {
+      if (hasBlockingOverlayAbove(containerRef.current)) {
         return true;
       }
       return false;
@@ -242,13 +391,17 @@ function MorphingDialogContent({
   return (
     <motion.div
       ref={containerRef}
+      id={`motion-ui-morphing-dialog-content-${uniqueId}`}
+      data-slot="morphing-dialog-content"
       layoutId={`dialog-${uniqueId}`}
-      className={cn('overflow-hidden', className)}
+      className={cn('overflow-hidden outline-none', className)}
       style={style}
       role='dialog'
       aria-modal='true'
-      aria-labelledby={`motion-ui-morphing-dialog-title-${uniqueId}`}
-      aria-describedby={`motion-ui-morphing-dialog-description-${uniqueId}`}
+      tabIndex={-1}
+      aria-label={!hasTitle ? ariaLabel : undefined}
+      aria-labelledby={hasTitle ? `motion-ui-morphing-dialog-title-${uniqueId}` : undefined}
+      aria-describedby={hasDescription ? `motion-ui-morphing-dialog-description-${uniqueId}` : undefined}
     >
       {children}
     </motion.div>
@@ -261,7 +414,7 @@ export type MorphingDialogContainerProps = {
   style?: React.CSSProperties;
 };
 
-function MorphingDialogContainer({ children }: MorphingDialogContainerProps) {
+function MorphingDialogContainer({ children, className, style }: MorphingDialogContainerProps) {
   const { isOpen, uniqueId } = useMorphingDialog();
   const [mounted, setMounted] = useState(false);
 
@@ -287,7 +440,10 @@ function MorphingDialogContainer({ children }: MorphingDialogContainerProps) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
           />
-          <div className='fixed inset-0 z-50 flex items-center justify-center'>
+          <div
+            className={cn('fixed inset-0 z-50 flex items-center justify-center', className)}
+            style={style}
+          >
             {children}
           </div>
         </>
@@ -308,10 +464,16 @@ function MorphingDialogTitle({
   className,
   style,
 }: MorphingDialogTitleProps) {
-  const { uniqueId } = useMorphingDialog();
+  const { uniqueId, setHasTitle } = useMorphingDialog();
+
+  useEffect(() => {
+    setHasTitle(true);
+    return () => setHasTitle(false);
+  }, [setHasTitle]);
 
   return (
     <motion.div
+      id={`motion-ui-morphing-dialog-title-${uniqueId}`}
       layoutId={`dialog-title-container-${uniqueId}`}
       className={className}
       style={style}
@@ -363,7 +525,12 @@ function MorphingDialogDescription({
   variants,
   disableLayoutAnimation,
 }: MorphingDialogDescriptionProps) {
-  const { uniqueId } = useMorphingDialog();
+  const { uniqueId, setHasDescription } = useMorphingDialog();
+
+  useEffect(() => {
+    setHasDescription(true);
+    return () => setHasDescription(false);
+  }, [setHasDescription]);
 
   return (
     <motion.div
@@ -378,7 +545,7 @@ function MorphingDialogDescription({
       initial='initial'
       animate='animate'
       exit='exit'
-      id={`dialog-description-${uniqueId}`}
+      id={`motion-ui-morphing-dialog-description-${uniqueId}`}
     >
       {children}
     </motion.div>
@@ -414,6 +581,7 @@ function MorphingDialogImage({
 export type MorphingDialogCloseProps = {
   children?: React.ReactNode;
   className?: string;
+  'aria-label'?: string;
   variants?: {
     initial: Variant;
     animate: Variant;
@@ -424,6 +592,7 @@ export type MorphingDialogCloseProps = {
 function MorphingDialogClose({
   children,
   className,
+  'aria-label': ariaLabel = 'Close dialog',
   variants,
 }: MorphingDialogCloseProps) {
   const { setIsOpen, uniqueId } = useMorphingDialog();
@@ -436,7 +605,7 @@ function MorphingDialogClose({
     <motion.button
       onClick={handleClose}
       type='button'
-      aria-label='Close dialog'
+      aria-label={ariaLabel}
       key={`dialog-close-${uniqueId}`}
       className={cn('absolute top-6 right-6', className)}
       initial='initial'

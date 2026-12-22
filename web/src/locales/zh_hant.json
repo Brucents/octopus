@@ -54,6 +54,7 @@
         "supportedModels": "支援的模型"
     },
     "navbar": {
+        "navigation": "主導覽",
         "home": "主頁",
         "channel": "供應源",
         "group": "分組",
@@ -62,6 +63,9 @@
         "setting": "設定"
     },
     "toolbar": {
+        "search": "搜尋",
+        "clearSearch": "清除搜尋",
+        "create": "新增",
         "hideChannelName": "模糊渠道名稱",
         "share": "分享",
         "popover": {

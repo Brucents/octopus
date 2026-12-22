@@ -2,6 +2,7 @@ import {
     type ReactNode,
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -29,6 +30,7 @@ interface VirtualizedGridProps<T> {
     getItemKey: (item: T, index: number) => string | number;
     renderItem: (item: T, index: number) => ReactNode;
     footer?: ReactNode;
+    paddingEnd?: number;
     onReachEnd?: () => void;
     reachEndEnabled?: boolean;
     reachEndOffset?: number;
@@ -56,6 +58,7 @@ export function VirtualizedGrid<T>({
     getItemKey,
     renderItem,
     footer = null,
+    paddingEnd,
     onReachEnd,
     reachEndEnabled = false,
     reachEndOffset = 1,
@@ -65,10 +68,13 @@ export function VirtualizedGrid<T>({
     const [containerWidth, setContainerWidth] = useState(() =>
         typeof window === 'undefined' ? 1024 : window.innerWidth
     );
+    const [isMobileViewport, setIsMobileViewport] = useState(() =>
+        typeof window === 'undefined' ? false : !window.matchMedia('(min-width: 768px)').matches
+    );
     const containerRef = useRef<HTMLDivElement | null>(null);
     const reachEndTriggeredRef = useRef(false);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const el = containerRef.current;
         if (!el) return;
 
@@ -87,6 +93,17 @@ export function VirtualizedGrid<T>({
             observer.disconnect();
         };
     }, []);
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const mediaQuery = window.matchMedia('(min-width: 768px)');
+        const updateViewport = () => setIsMobileViewport(!mediaQuery.matches);
+        updateViewport();
+        mediaQuery.addEventListener('change', updateViewport);
+        return () => mediaQuery.removeEventListener('change', updateViewport);
+    }, []);
+
+    const resolvedPaddingEnd = paddingEnd ?? (isMobileViewport ? 96 : 16);
 
     const columnCount = useMemo(() => {
         if (layout === 'list') return 1;
@@ -125,8 +142,13 @@ export function VirtualizedGrid<T>({
             element instanceof HTMLElement
                 ? element.offsetHeight
                 : element.getBoundingClientRect().height,
+        paddingEnd: resolvedPaddingEnd,
         overscan,
     });
+
+    useEffect(() => {
+        rowVirtualizer.measure();
+    }, [columnCount, resolvedPaddingEnd, rowVirtualizer]);
 
     const virtualRows = rowVirtualizer.getVirtualItems();
 

@@ -23,7 +23,7 @@ export function AppShell({ children, actions }: { children: ReactNode; actions?:
         <div className="mx-auto flex h-dvh max-w-6xl animate-in flex-col overflow-hidden px-3 fade-in duration-300 md:grid md:grid-cols-[auto_1fr] md:grid-rows-[auto_minmax(0,1fr)] md:gap-x-6 md:px-6">
             <div className="relative z-50 md:row-span-2 md:min-h-screen">
                 <nav
-                    aria-label="Main Navigation"
+                    aria-label={t('navigation')}
                     className={cn(
                         'fixed bottom-6 left-1/2 isolate -translate-x-1/2 flex animate-in items-center gap-1 p-3 fade-in zoom-in-95 duration-300',
                         'md:sticky md:top-30 md:left-auto md:bottom-auto md:translate-x-0 md:flex-col md:gap-3',
@@ -58,12 +58,13 @@ export function AppShell({ children, actions }: { children: ReactNode; actions?:
                     </span>
                     {NAV_ITEMS.map((route, index) => {
                         const isActive = currentPage === route.id;
+                        const isHovered = !isActive && isNavHovered && hoveredIndex === index;
 
                         return (
                             <button
                                 key={route.id}
                                 type="button"
-                                aria-label={route.label}
+                                aria-label={t(route.id)}
                                 aria-current={isActive ? 'page' : undefined}
                                 onMouseEnter={() => {
                                     // 首次进入先在不可见状态下定位，避免背景从上一次位置移动过来。
@@ -84,7 +85,11 @@ export function AppShell({ children, actions }: { children: ReactNode; actions?:
                                 }}
                                 className={cn(
                                     'relative z-20 flex size-10 items-center justify-center rounded-2xl p-2 transition-[color,scale] duration-150 ease-linear hover:z-30 hover:scale-110 active:scale-95 md:size-12 md:p-3',
-                                    isActive ? 'text-sidebar-primary-foreground' : 'text-sidebar-foreground/60',
+                                    isActive
+                                        ? 'text-sidebar-primary-foreground'
+                                        : isHovered
+                                            ? 'text-sidebar-accent-foreground'
+                                            : 'text-sidebar-foreground/60',
                                 )}
                             >
                                 <span className="relative z-10">
@@ -114,9 +119,9 @@ export function AppShell({ children, actions }: { children: ReactNode; actions?:
                             transition={{ duration: 0.3 }}
                             className="flex items-center"
                         >
-                            <span className="mt-1 truncate text-3xl font-bold">
+                            <h1 className="mt-1 truncate text-3xl font-bold">
                                 {t(currentPage)}
-                            </span>
+                            </h1>
                         </motion.div>
                     </AnimatePresence>
                 </div>

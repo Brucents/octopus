@@ -109,7 +109,7 @@ export function Log() {
             ) : (
                 <>
                     {error && (
-                        <div className="flex shrink-0 items-center justify-center px-1 pb-1 text-xs text-destructive">
+                        <div className="flex shrink-0 items-center justify-center px-1 pb-1 text-xs text-destructive-text">
                             <span>{t('list.disconnected')}</span>
                         </div>
                     )}

@@ -396,7 +396,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                                                 ...state,
                                                 custom_header: state.custom_header.filter((_, i) => i !== idx),
                                             })}
-                                            className="size-9 hover:text-destructive"
+                                            className="size-9 hover:text-destructive-text"
                                             tip={t('delete')}
                                         >
                                             <Trash2 className="size-4" />
@@ -409,7 +409,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                 </div>
 
                 {hasRevisionConflict && (
-                    <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                    <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive-text">
                         <span>{t('revisionConflict')}</span>
                         <Button
                             type="button"
@@ -417,7 +417,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                             variant="outline"
                             disabled={isReloading}
                             onClick={reloadLatest}
-                            className="h-7 shrink-0 gap-1.5 rounded-lg border-destructive/30 bg-background text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            className="h-7 shrink-0 gap-1.5 rounded-lg border-destructive/30 bg-background text-destructive-text hover:bg-destructive/10 hover:text-destructive-text"
                         >
                             <RefreshCw className={`size-3.5 ${isReloading ? 'animate-spin' : ''}`} />
                             {t('reloadLatest')}

@@ -107,8 +107,10 @@ export function PageActions({
     children,
 }: PageActionsProps) {
     const t = useTranslations('toolbar');
-    const [searchExpanded, setSearchExpanded] = useState(false);
+    const [searchExpanded, setSearchExpanded] = useState(() => searchTerm.length > 0);
+    const searchToggleRef = useRef<HTMLButtonElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const hasActiveSearch = searchTerm.trim().length > 0;
 
     return (
         <div className="flex items-center gap-2">
@@ -116,40 +118,73 @@ export function PageActions({
             <div className="relative h-9 w-9">
                 <div
                     className={cn(
-                        'absolute right-0 top-0 flex h-9 items-center gap-2 overflow-hidden rounded-xl border transition-[width,padding,border-color] duration-200 ease-linear',
-                        searchExpanded ? 'w-39 border-border px-3' : 'w-9 border-transparent px-0',
+                        'absolute right-0 top-0 flex h-9 items-center gap-1.5 overflow-hidden rounded-xl border transition-[width,padding,border-color,background-color] duration-200 ease-linear',
+                        searchExpanded
+                            ? 'z-10 w-44 border-border bg-background/95 px-2.5 shadow-sm backdrop-blur-sm focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 sm:w-52'
+                            : 'w-9 border-transparent bg-transparent px-0',
                     )}
                 >
                     <button
+                        ref={searchToggleRef}
                         type="button"
+                        aria-label={t('search')}
+                        aria-expanded={searchExpanded}
                         onClick={() => {
-                            if (searchExpanded) return;
+                            if (searchExpanded) {
+                                searchInputRef.current?.focus();
+                                return;
+                            }
                             setSearchExpanded(true);
                             window.requestAnimationFrame(() => searchInputRef.current?.focus());
                         }}
                         className={cn(
-                            'flex h-full shrink-0 items-center justify-center text-muted-foreground transition-[width,color] duration-200 ease-linear hover:text-foreground',
+                            'relative flex h-full shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-[width,color] duration-200 ease-linear hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                             searchExpanded ? 'w-4 cursor-default' : 'w-9',
                         )}
                     >
                         <Search className="size-4" />
+                        {!searchExpanded && hasActiveSearch && (
+                            <span
+                                aria-hidden="true"
+                                className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-primary"
+                            />
+                        )}
                     </button>
                     <input
                         ref={searchInputRef}
                         type="text"
                         value={searchTerm}
+                        placeholder={t('search')}
+                        aria-label={t('search')}
+                        aria-hidden={!searchExpanded}
                         onChange={(event) => onSearchTermChange(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Escape') {
+                                event.preventDefault();
+                                setSearchExpanded(false);
+                                window.requestAnimationFrame(() => searchToggleRef.current?.focus());
+                            }
+                        }}
                         tabIndex={searchExpanded ? 0 : -1}
-                        className="w-20 shrink-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+                        className={cn(
+                            'min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground',
+                            !searchExpanded && 'pointer-events-none',
+                        )}
                     />
                     <button
                         type="button"
+                        aria-label={t('clearSearch')}
+                        aria-hidden={!searchExpanded}
                         tabIndex={searchExpanded ? 0 : -1}
                         onClick={() => {
                             onSearchTermChange('');
                             setSearchExpanded(false);
+                            window.requestAnimationFrame(() => searchToggleRef.current?.focus());
                         }}
-                        className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                        className={cn(
+                            'shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                            !searchExpanded && 'pointer-events-none',
+                        )}
                     >
                         <X className="size-3.5" />
                     </button>
@@ -161,11 +196,10 @@ export function PageActions({
                     <button
                         type="button"
                         aria-label={t('popover.ariaLabel')}
-                        className={buttonVariants({
-                            variant: 'ghost',
-                            size: 'icon',
-                            className: 'rounded-xl transition-none hover:bg-transparent text-muted-foreground hover:text-foreground',
-                        })}
+                        className={cn(
+                            buttonVariants({ variant: 'ghost', size: 'icon' }),
+                            'rounded-xl transition-none text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent dark:hover:text-foreground',
+                        )}
                     >
                         <SlidersHorizontal className="size-4 transition-colors duration-300" />
                     </button>
@@ -262,12 +296,20 @@ export function PageActions({
 
             {/* 创建按钮 */}
             <MorphingDialog>
-                <MorphingDialogTrigger className={buttonVariants({ variant: 'ghost', size: 'icon', className: 'rounded-xl transition-none hover:bg-transparent text-muted-foreground hover:text-foreground' })}>
+                <MorphingDialogTrigger
+                    aria-label={t('create')}
+                    title={t('create')}
+                    className={cn(
+                        buttonVariants({ variant: 'ghost', size: 'icon' }),
+                        'rounded-xl transition-none text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent dark:hover:text-foreground',
+                    )}
+                >
                     <Plus className="size-4 transition-colors duration-300" />
                 </MorphingDialogTrigger>
                 <MorphingDialogContainer>
                     <MorphingDialogContent
                         dismissOnClickOutside={false}
+                        aria-label={t('create')}
                         className="flex max-h-[calc(100vh-2rem)] w-fit max-w-full flex-col overflow-hidden rounded-3xl bg-card px-6 py-4 text-card-foreground"
                     >
                         {children}

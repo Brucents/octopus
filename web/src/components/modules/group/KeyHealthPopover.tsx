@@ -15,7 +15,7 @@ export function PoolHealthBadge({ available, total, invalid, cooling }: {
     available: number; total: number; invalid: number; cooling: number;
 }) {
     return <Badge variant="outline" className={cn('shrink-0 px-1.5 py-0 text-[10px] tabular-nums',
-        invalid > 0 || available === 0 ? 'border-destructive/30 bg-destructive/10 text-destructive'
+        invalid > 0 || available === 0 ? 'border-destructive/30 bg-destructive/10 text-destructive-text'
             : cooling > 0 ? 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400'
                 : 'border-border/60 bg-muted/40 text-muted-foreground')}>
         {available}/{total}
@@ -73,7 +73,7 @@ export function KeyHealthPopover({ node, group, now }: { node: MemberNode; group
                                 <Tooltip>
                                     <TooltipTrigger asChild>
                                         <span tabIndex={reason ? 0 : undefined} className={cn('shrink-0 text-[10px]', reason ? 'cursor-help' : '',
-                                            status === 'invalid' ? 'text-destructive' : status === 'cooling' ? 'text-orange-600 dark:text-orange-400' : 'text-muted-foreground')}>
+                                            status === 'invalid' ? 'text-destructive-text' : status === 'cooling' ? 'text-orange-600 dark:text-orange-400' : 'text-muted-foreground')}>
                                             {label}
                                         </span>
                                     </TooltipTrigger>

@@ -521,7 +521,7 @@ function APIKeyKeyItem({
                     <motion.button
                         layoutId={deleteLayoutId}
                         onClick={() => setConfirmDelete(true)}
-                        className="flex size-8 items-center justify-center rounded-lg bg-destructive/10 text-destructive transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                        className="flex size-8 items-center justify-center rounded-lg bg-destructive/10 text-destructive-text transition-colors hover:bg-destructive hover:text-destructive-foreground"
                     >
                         <Trash2 className="size-4" />
                     </motion.button>
@@ -698,7 +698,7 @@ function APIKeyPanelBase({
                         <Loader className="size-4 animate-spin" />
                     </div>
                 ) : apiKeysError ? (
-                    <div className="h-full flex items-center justify-center text-sm text-destructive">
+                    <div className="h-full flex items-center justify-center text-sm text-destructive-text">
                         {t('apiKey.loadFailed')}
                     </div>
                 ) : apiKeys?.length === 0 ? (

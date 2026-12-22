@@ -384,7 +384,10 @@ export function GroupEditor({
                     <Tabs defaultValue="members" className="flex flex-1 min-h-0">
                         <TabsList className="grid w-full shrink-0 grid-cols-3 max-sm:[&>button]:px-1 max-sm:[&>button]:text-xs">
                             <TabsTrigger value="members">{t('form.members')}</TabsTrigger>
-                            <TabsTrigger value="match" className={cn(!previewReady && !matching && 'text-destructive')}>
+                            <TabsTrigger
+                                value="match"
+                                className={cn(!previewReady && !matching && 'text-destructive-text dark:text-destructive-text data-[state=active]:text-destructive-text')}
+                            >
                                 {t('form.autoMatch')}
                             </TabsTrigger>
                             <TabsTrigger value="relay">{t('form.relay')}</TabsTrigger>

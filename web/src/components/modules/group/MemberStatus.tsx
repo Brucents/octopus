@@ -138,7 +138,7 @@ export function MemberStatus({ group, channelModelId, itemId, channelKeyId, prot
         const badge = (
             <Badge variant="outline" className={cn('shrink-0 px-1.5 py-0 text-[10px] font-medium',
                 tooltipContent && 'cursor-help',
-                tone === 'red' ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                tone === 'red' ? 'border-destructive/30 bg-destructive/10 text-destructive-text'
                     : tone === 'cyan' ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400'
                         : 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400')}>
                 {label}

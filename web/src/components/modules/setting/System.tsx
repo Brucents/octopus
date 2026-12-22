@@ -265,7 +265,7 @@ export function SettingSystem() {
                                         <button
                                             type="button"
                                             onClick={() => handleRemoveCorsOrigin(origin)}
-                                            className="text-muted-foreground transition-colors hover:text-destructive"
+                                            className="text-muted-foreground transition-colors hover:text-destructive-text"
                                             aria-label={`remove ${origin}`}
                                         >
                                             <X className="size-4" />

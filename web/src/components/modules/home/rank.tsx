@@ -79,14 +79,14 @@ function RankCard({
                                 <div className="flex items-center gap-1 text-right">
                                     {sortMode === 'count' ? (
                                         <div className="flex items-center gap-1 text-sm font-medium tabular-nums">
-                                            <span className="text-accent">
+                                            <span className="text-primary">
                                                 {item.formatted.request_success.formatted.value}
                                                 <span className="text-xs text-muted-foreground">
                                                     {item.formatted.request_success.formatted.unit}
                                                 </span>
                                             </span>
                                             <span className="text-muted-foreground/40 font-light">/</span>
-                                            <span className="text-destructive">
+                                            <span className="text-destructive-text">
                                                 {item.formatted.request_failed.formatted.value}
                                                 <span className="text-xs text-muted-foreground">
                                                     {item.formatted.request_failed.formatted.unit}

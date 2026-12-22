@@ -54,6 +54,7 @@
         "supportedModels": "Supported Models"
     },
     "navbar": {
+        "navigation": "Main Navigation",
         "home": "Home",
         "channel": "Channel",
         "group": "Group",
@@ -62,6 +63,9 @@
         "setting": "Setting"
     },
     "toolbar": {
+        "search": "Search",
+        "clearSearch": "Clear search",
+        "create": "Create",
         "hideChannelName": "Blur channel names",
         "share": "Share",
         "popover": {

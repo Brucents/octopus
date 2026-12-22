@@ -35,7 +35,7 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
         { icon: <MessageSquare className="size-4 shrink-0 text-primary" />, label: t('requestCount'), value: metrics.request_count.formatted.value, unit: metrics.request_count.formatted.unit },
         { icon: <Layers className="size-4 shrink-0 text-primary" />, label: t('model'), value: channel.models.length },
         { icon: <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />, label: t('successRequests'), value: metrics.request_success.formatted.value },
-        { icon: <XCircle className="size-4 shrink-0 text-destructive" />, label: t('failedRequests'), value: metrics.request_failed.formatted.value },
+        { icon: <XCircle className="size-4 shrink-0 text-destructive-text" />, label: t('failedRequests'), value: metrics.request_failed.formatted.value },
         { icon: <DollarSign className="size-4 shrink-0 text-primary" />, label: t('totalCost'), value: metrics.total_cost.formatted.value, unit: metrics.total_cost.formatted.unit },
     ];
 
@@ -80,7 +80,7 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
                                 <Tooltip>
                                     <TooltipTrigger asChild>
                                         <Badge variant="outline" className={`mr-1 tabular-nums ${health.invalid > 0 || health.available === 0
-                                            ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                                            ? 'border-destructive/30 bg-destructive/10 text-destructive-text'
                                             : 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400'}`}>
                                             {health.available}/{health.total}
                                         </Badge>

@@ -62,7 +62,7 @@ export function NodeInfo({ node }: { node: MemberNode }) {
 export function ProtocolTags({ protocols }: { protocols: number }) {
     const t = useTranslations('group.card');
     if (protocols === 0) {
-        return <span className="shrink-0 rounded border border-destructive/30 bg-destructive/10 px-1 text-[10px] leading-4 text-destructive">{t('missingProtocol')}</span>;
+        return <span className="shrink-0 rounded border border-destructive/30 bg-destructive/10 px-1 text-[10px] leading-4 text-destructive-text">{t('missingProtocol')}</span>;
     }
     return [
         { bit: Protocol.OpenAIChatCompletion, label: 'Chat' },
@@ -170,7 +170,7 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                         aria-label={single ? t('form.removeMember', { model: member.name, channel: member.channel_name, key: member.key_name })
                             : t('form.removeNode', { model: node.model_name, channel: node.channel_name })}
                         onClick={(event) => { event.stopPropagation(); if (showConfirmDelete) setConfirmDelete(true); else remove(); }}
-                        className="p-1 rounded hover:text-destructive transition-colors" transition={{ duration: 0.15 }} style={{ pointerEvents: 'auto' }}>
+                        className="p-1 rounded hover:text-destructive-text transition-colors" transition={{ duration: 0.15 }} style={{ pointerEvents: 'auto' }}>
                         <X className="size-3" />
                     </motion.button>}
                     <AnimatePresence>
@@ -236,7 +236,7 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                                     )}
                                     <span className="min-w-0 flex-1 truncate text-xs" title={current.key_name}>{current.key_name}</span>
                                     {runtime && runtime.status !== 'ok' && (
-                                        <span className={cn('shrink-0 text-[10px]', runtime.status === 'invalid' ? 'text-destructive'
+                                        <span className={cn('shrink-0 text-[10px]', runtime.status === 'invalid' ? 'text-destructive-text'
                                             : runtime.status === 'cooling' ? 'text-orange-600 dark:text-orange-400' : 'text-muted-foreground')}>{statusLabel}</span>
                                     )}
                                     {(isCurrent || isNext) && (
@@ -254,7 +254,7 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                                         <IconButton aria-label={t('form.moveDown')} disabled={memberIndex === node.members.length - 1} className="size-5 shrink-0"
                                             onClick={() => moveKey(memberIndex, memberIndex + 1)}><ArrowDown className="size-3" /></IconButton>
                                     </>}
-                                    <IconButton className="size-5 shrink-0 hover:text-destructive" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
+                                    <IconButton className="size-5 shrink-0 hover:text-destructive-text" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
                                         onClick={() => onRemove(current.id)}><X className="size-3" /></IconButton>
                                 </div>
                             );

@@ -89,9 +89,9 @@ export function ChannelStats({ channel, onEdit }: {
             value: <MetricValue metric={metrics.request_count} />,
             sub: (
                 <>
-                    <span className="text-accent">{metrics.request_success.formatted.value}</span>
+                    <span className="text-primary">{metrics.request_success.formatted.value}</span>
                     <span className="text-muted-foreground/40">/</span>
-                    <span className="text-destructive">{metrics.request_failed.formatted.value}</span>
+                    <span className="text-destructive-text">{metrics.request_failed.formatted.value}</span>
                     <span className="text-muted-foreground/40">·</span>
                     <span>{successRate(metrics.request_success.raw, metrics.request_failed.raw).toFixed(1)}%</span>
                 </>
@@ -253,7 +253,7 @@ export function ChannelStats({ channel, onEdit }: {
                                         })}
                                         disabled={deleteChannel.isPending}
                                         aria-label={t('confirmDelete')}
-                                        className="flex size-6 items-center justify-center rounded-md text-destructive transition-colors hover:text-destructive/70 disabled:opacity-50"
+                                        className="flex size-6 items-center justify-center rounded-md text-destructive-text transition-colors hover:text-destructive-text/70 disabled:opacity-50"
                                     >
                                         <Check className="size-3.5" />
                                     </button>
@@ -272,7 +272,7 @@ export function ChannelStats({ channel, onEdit }: {
                                         type="button"
                                         onClick={() => setIsConfirmingDelete(true)}
                                         aria-label={t('delete')}
-                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-destructive"
+                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-destructive-text"
                                     >
                                         <Trash2 className="size-3.5" />
                                     </button>
@@ -371,7 +371,7 @@ export function ChannelStats({ channel, onEdit }: {
                                                 <MetricValue metric={model.count} />
                                             </div>
                                             <div className="flex items-center gap-1">
-                                                <CheckCircle2 className="size-3.5 shrink-0 text-accent" />
+                                                <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
                                                 <span>{model.rate.toFixed(0)}%</span>
                                             </div>
                                             <div className="flex items-center gap-1">
@@ -511,7 +511,7 @@ function ChannelKeyHealthList({ keys, loading, error, retry }: {
                     const status = runtimeStatus(key, now);
                     const abnormal = status === 'invalid' || status === 'cooling';
                     const reason = abnormal ? key.reason : undefined;
-                    const badgeClass = status === 'invalid' ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                    const badgeClass = status === 'invalid' ? 'border-destructive/30 bg-destructive/10 text-destructive-text'
                         : status === 'cooling' ? 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400'
                         : status === 'disabled' ? 'border-border bg-muted text-muted-foreground'
                         : 'border-border bg-muted/30 text-foreground';

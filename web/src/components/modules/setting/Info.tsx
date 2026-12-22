@@ -119,9 +119,9 @@ export function SettingInfo() {
             {isCacheMismatch && (
                 <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-xl space-y-2">
                     <div className="flex items-start gap-3">
-                        <AlertTriangle className="h-5 w-5 text-destructive shrink-0 mt-0.5" />
+                        <AlertTriangle className="h-5 w-5 text-destructive-text shrink-0 mt-0.5" />
                         <div className="flex-1 space-y-1">
-                            <p className="text-sm text-destructive font-medium">
+                            <p className="text-sm text-destructive-text font-medium">
                                 {t('info.versionMismatch')}
                             </p>
                             <p className="text-xs text-muted-foreground">

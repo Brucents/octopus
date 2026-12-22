@@ -55,7 +55,7 @@ export function APIKeyDashboard() {
         return (
             <div className="min-h-screen flex items-center justify-center">
                 <div className="text-center space-y-4">
-                    <p className="text-destructive font-medium">{t('error')}</p>
+                    <p className="text-destructive-text font-medium">{t('error')}</p>
                     <Button onClick={logout} variant="outline" className="rounded-xl">
                         {t('logout')}
                     </Button>
@@ -109,7 +109,7 @@ export function APIKeyDashboard() {
                         <Languages className="size-4" />
                     </Button>
                     <div className="w-px h-6 bg-border mx-1" />
-                    <Button variant="ghost" size="icon" onClick={logout} className="rounded-xl hover:bg-destructive/10 hover:text-destructive">
+                    <Button variant="ghost" size="icon" onClick={logout} className="rounded-xl hover:bg-destructive/10 hover:text-destructive-text dark:hover:bg-destructive/20 dark:hover:text-destructive-text">
                         <LogOut className="size-4" />
                     </Button>
                 </div>
@@ -140,10 +140,10 @@ export function APIKeyDashboard() {
                                     <div className="flex items-center justify-between">
                                         <span className="flex items-center gap-2 text-muted-foreground"><Calendar className="w-4 h-4" />{t('expireAt')}</span>
                                         {expireAt ? (
-                                            <span className={`font-medium ${isExpired ? 'text-destructive' : ''}`}>
+                                            <span className={`font-medium ${isExpired ? 'text-destructive-text' : ''}`}>
                                                 {expireAt.format('YYYY-MM-DD')}
                                                 {!isExpired && daysUntilExpire !== null && <span className="ml-2 text-xs bg-secondary px-2 py-0.5 rounded-full">{daysUntilExpire} {t('daysLeft')}</span>}
-                                                {isExpired && <span className="ml-2 text-xs bg-destructive/10 text-destructive px-2 py-0.5 rounded-full">{t('expired')}</span>}
+                                                {isExpired && <span className="ml-2 text-xs bg-destructive/10 text-destructive-text px-2 py-0.5 rounded-full">{t('expired')}</span>}
                                             </span>
                                         ) : (
                                             <span className="font-medium">{t('neverExpire')}</span>
@@ -187,7 +187,7 @@ export function APIKeyDashboard() {
 
                         <div className="rounded-2xl border bg-card p-5">
                             <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
-                                <XCircle className="size-4 text-destructive" />
+                                <XCircle className="size-4 text-destructive-text" />
                                 {t('failedRequests')}
                             </div>
                             <div className="text-2xl font-bold">

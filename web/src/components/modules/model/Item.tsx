@@ -218,7 +218,7 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
                     type="button"
                     onClick={handleDeleteClick}
                     disabled={isEditOpen || confirmDelete}
-                    className="h-9 w-9 flex items-center justify-center rounded-lg bg-destructive/10 text-destructive transition-colors hover:bg-destructive hover:text-destructive-foreground disabled:opacity-50"
+                    className="h-9 w-9 flex items-center justify-center rounded-lg bg-destructive/10 text-destructive-text transition-colors hover:bg-destructive hover:text-destructive-foreground disabled:opacity-50"
                 >
                     <Trash2 className="size-4" />
                 </motion.button>

@@ -115,7 +115,7 @@ export function HealthEventsPanel() {
                         variant="outline"
                         className={cn(
                             'px-1.5 py-0 text-[11px] font-medium',
-                            tone === 'red' && 'border-destructive/30 bg-destructive/10 text-destructive',
+                            tone === 'red' && 'border-destructive/30 bg-destructive/10 text-destructive-text',
                             tone === 'orange' && 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400',
                             tone === 'green' && 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
                             tone === 'cyan' && 'border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400',
@@ -172,7 +172,7 @@ export function HealthEventsPanel() {
                 )}
 
                 {event.error_summary && (
-                    <div className="rounded-xl border border-destructive/20 bg-destructive/5 px-2.5 py-2 text-[11px] leading-relaxed text-destructive/90 whitespace-pre-wrap break-words">
+                    <div className="rounded-xl border border-destructive/20 bg-destructive/5 px-2.5 py-2 text-[11px] leading-relaxed text-destructive-text whitespace-pre-wrap break-words">
                         {event.error_summary}
                     </div>
                 )}
@@ -224,7 +224,7 @@ export function HealthEventsPanel() {
                     <Loader2 className="size-6 animate-spin text-muted-foreground" />
                 </div>
             ) : error ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-destructive">
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-destructive-text">
                     <AlertTriangle className="size-5" />
                     <span>{t('loadFailed')}</span>
                 </div>

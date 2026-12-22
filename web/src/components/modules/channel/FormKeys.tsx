@@ -224,7 +224,7 @@ export function FormKeys({ state, setState, probe }: {
                                         <Button type="button" variant="ghost" onClick={() => setEnabled(selectedNames, true)} className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-background hover:text-foreground">{t('enabled')}</Button>
                                         <Button type="button" variant="ghost" onClick={() => setEnabled(selectedNames, false)} className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:bg-background hover:text-foreground">{t('keyDisable')}</Button>
                                         <span aria-hidden="true" className="mx-0.5 h-3 w-px bg-border" />
-                                        <Button type="button" variant="ghost" onClick={() => remove(selectedNames)} className="h-6 rounded-md px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive">{t('delete')}</Button>
+                                        <Button type="button" variant="ghost" onClick={() => remove(selectedNames)} className="h-6 rounded-md px-2 text-xs text-destructive-text hover:bg-destructive/10 hover:text-destructive-text">{t('delete')}</Button>
                                     </div>
                                 </>
                             ) : <span className="ml-1">{t('keySelectVisible')}</span>}
@@ -281,7 +281,7 @@ export function FormKeys({ state, setState, probe }: {
                                         <RefreshCw className={'size-3.5 ' + (keyProbing ? 'animate-spin' : '')} />
                                     </IconButton>
                                     <IconButton onClick={() => { setDraft({ name: channelKey.name, key: channelKey.key }); setEditing(channelKey.name); }} className="size-7 shrink-0" tip={t('edit')} aria-label={t('edit')}><Pencil className="size-3.5" /></IconButton>
-                                    <IconButton onClick={() => remove([channelKey.name])} className="size-7 shrink-0 hover:text-destructive" tip={t('delete')} aria-label={t('delete')}><Trash2 className="size-3.5" /></IconButton>
+                                    <IconButton onClick={() => remove([channelKey.name])} className="size-7 shrink-0 hover:text-destructive-text" tip={t('delete')} aria-label={t('delete')}><Trash2 className="size-3.5" /></IconButton>
                                 </div>
                             );
                         })}

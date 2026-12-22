@@ -262,7 +262,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                     </IconButton>
                     {/* asChild 保留 motion.button: 它与确认态共享 layoutId, 换成普通按钮会丢掉形变动画。 */}
                     {!confirmDelete && (
-                        <IconButton asChild className="size-7 hover:text-destructive">
+                        <IconButton asChild className="size-7 hover:text-destructive-text">
                             <motion.button layoutId={`delete-btn-group-${group.id}`} type="button" onClick={() => setConfirmDelete(true)}>
                                 <Trash2 className="size-4" />
                             </motion.button>

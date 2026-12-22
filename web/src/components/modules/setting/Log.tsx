@@ -63,7 +63,7 @@ export function SettingLog() {
                         size="sm"
                         onClick={handleClearHealthEvents}
                         disabled={clearHealthEvents.isPending}
-                        className="shrink-0 rounded-xl border-destructive/30 text-destructive hover:bg-destructive/10"
+                        className="shrink-0 rounded-xl border-destructive/30 text-destructive-text hover:bg-destructive/10 hover:text-destructive-text dark:hover:bg-destructive/20 dark:hover:text-destructive-text"
                     >
                         {clearHealthEvents.isPending ? t('log.clearHealth.clearing') : t('log.clearHealth.button')}
                     </Button>
