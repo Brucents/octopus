@@ -6,13 +6,15 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useLogin } from "@/api/user"
 import { useAPIKeyLogin } from "@/api/apikey"
 import { ApiError } from "@/api/client"
+import { cn } from "@/lib/utils"
 import { useTheme } from "@/provider/theme"
 import { useSettingStore, type Locale } from "@/stores/setting"
 import Logo from "@/components/modules/logo"
-import { Eye, EyeOff, KeyRound, LoaderCircle, Monitor, Moon, Sun, User } from "lucide-react"
+import { Eye, EyeOff, HelpCircle, KeyRound, LoaderCircle, Monitor, Moon, Sun, User } from "lucide-react"
 import {
   Tabs,
   TabsList,
@@ -95,7 +97,7 @@ function SecretInput({
         </button>
       </div>
       {detectCapsLock && capsLock && (
-        <FieldDescription aria-live="polite">{capsLockLabel}</FieldDescription>
+        <FieldDescription aria-live="polite" className="text-xs">{capsLockLabel}</FieldDescription>
       )}
     </div>
   )
@@ -302,19 +304,38 @@ export function LoginForm() {
                     capsLockLabel={t('capsLock')}
                   />
                 </Field>
-                <Field orientation="horizontal" data-disabled={isPending} className="items-start">
+                <Field orientation="horizontal" data-disabled={isPending} className="items-center gap-2.5">
                   <Checkbox
                     id="trust-device"
                     checked={trustDevice}
                     onCheckedChange={(checked) => setTrustDevice(checked === true)}
                     disabled={isPending}
-                    className="mt-0.5"
                   />
-                  <div className="flex flex-1 flex-col gap-1">
-                    <FieldLabel htmlFor="trust-device" className="text-muted-foreground">
+                  <div className="flex items-center gap-1.5">
+                    <FieldLabel
+                      htmlFor="trust-device"
+                      className={cn(
+                        "cursor-pointer font-normal transition-colors",
+                        trustDevice ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
                       {t('trustDevice')}
                     </FieldLabel>
-                    <FieldDescription>{t('trustDeviceHelp')}</FieldDescription>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={isPending}
+                          aria-label={t('trustDeviceHelp')}
+                          className="inline-flex shrink-0 cursor-help items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                        >
+                          <HelpCircle className="size-3.5" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" sideOffset={6} className="max-w-64">
+                        {t('trustDeviceHelp')}
+                      </TooltipContent>
+                    </Tooltip>
                   </div>
                 </Field>
               </TabsContent>
@@ -334,7 +355,7 @@ export function LoginForm() {
                     showLabel={t('apikeyShow')}
                     hideLabel={t('apikeyHide')}
                   />
-                  <FieldDescription>{t('apikeyHelp')}</FieldDescription>
+                  <FieldDescription className="text-xs leading-relaxed">{t('apikeyHelp')}</FieldDescription>
                 </Field>
               </TabsContent>
             </div>
