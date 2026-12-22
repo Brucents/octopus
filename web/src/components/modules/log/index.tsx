@@ -36,6 +36,16 @@ export function Log() {
 
     const filteredLogs = useMemo(() => {
         const q = requestSearch.trim().toLowerCase();
+        const modeLabels: Record<string, string> = {
+            manual: t('card.modeManual').toLowerCase(),
+            failover: t('card.modeFailover').toLowerCase(),
+        };
+        const sourceLabels: Record<string, string> = {
+            primary: t('card.routeSourcePrimary').toLowerCase(),
+            failover: t('card.routeSourceFailover').toLowerCase(),
+            affinity: t('card.routeSourceAffinity').toLowerCase(),
+            probe: t('card.routeSourceProbe').toLowerCase(),
+        };
         return logs.filter((log) => {
             if (filter === 'retried' && log.failed_attempt_count === 0) return false;
             if (filter === 'failed' && log.status !== 'failed' && log.status !== 'canceled') return false;
@@ -46,10 +56,14 @@ export function Log() {
                 || log.target_channel_key.toLowerCase().includes(q)
                 || log.api_key_name.toLowerCase().includes(q)
                 || log.request_id.toLowerCase().includes(q)
+                || (log.group_mode ?? '').toLowerCase().includes(q)
+                || (log.group_mode ? (modeLabels[log.group_mode] ?? '').includes(q) : false)
+                || (log.route_source ?? '').toLowerCase().includes(q)
+                || (log.route_source ? (sourceLabels[log.route_source] ?? '').includes(q) : false)
                 || (log.error ?? '').toLowerCase().includes(q)
                 || (log.last_attempt_error ?? '').toLowerCase().includes(q);
         });
-    }, [logs, filter, requestSearch]);
+    }, [logs, filter, requestSearch, t]);
 
     const filteredHealthEvents = useMemo(() => {
         const list = healthEventsData ?? [];

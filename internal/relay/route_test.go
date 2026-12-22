@@ -629,3 +629,45 @@ func TestStaleGroupSnapshotDoesNotClearNewNodeState(t *testing.T) {
 		t.Fatalf("stale snapshot cleared node B cursor: before=%+v after=%+v", before, after)
 	}
 }
+
+func TestManualModeFailureDecisionUsesManualRetryBackoff(t *testing.T) {
+	resetRelayRuntime(t)
+	group := routeTestGroup(1)
+	appendBackupNode(&group)
+	group.Mode, group.ActiveItemID = model.GroupModeManual, 1
+	group.RelayConfig.MemberMaxAttempts = 1
+
+	decision := recordRouteFailureWithDecision(group, 1, KeyAttempt{KeyID: 1}, 1, 1, testUpstreamError(502, "bad gateway"), healthEventMeta{})
+	if !decision.Exhausted || decision.RouteAction != "manual_retry_backoff" || decision.DecisionReason != "manual_attempts_exhausted" {
+		t.Fatalf("unexpected manual failure decision: %+v", decision)
+	}
+}
+
+func TestManualModeNoHealthyCredentialsDecisionReason(t *testing.T) {
+	for _, status := range []int{429, 401} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			resetRelayRuntime(t)
+			group := routeTestGroup(1)
+			appendBackupNode(&group)
+			group.Mode, group.ActiveItemID = model.GroupModeManual, 1
+			group.RelayConfig.MemberMaxAttempts = 2
+
+			decision := recordRouteFailureWithDecision(group, 1, BeginKeyAttempt(1, 1), 1, 1, testUpstreamError(status, "credential failure"), healthEventMeta{})
+			if !decision.Exhausted || decision.RouteAction != "manual_retry_backoff" || decision.DecisionReason != "no_healthy_credentials" {
+				t.Fatalf("unexpected manual no-healthy decision: %+v", decision)
+			}
+		})
+	}
+
+	t.Run("healthy_sibling_exhausted_by_budget", func(t *testing.T) {
+		resetRelayRuntime(t)
+		group := routeTestGroup(2)
+		group.Mode, group.ActiveItemID = model.GroupModeManual, 1
+		group.RelayConfig.MemberMaxAttempts = 1
+
+		decision := recordRouteFailureWithDecision(group, 1, BeginKeyAttempt(1, 1), 1, 1, testUpstreamError(429, "rate limited"), healthEventMeta{})
+		if !decision.Exhausted || decision.RouteAction != "manual_retry_backoff" || decision.DecisionReason != "manual_attempts_exhausted" {
+			t.Fatalf("unexpected manual budget-exhausted decision: %+v", decision)
+		}
+	})
+}

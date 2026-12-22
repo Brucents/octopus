@@ -5,6 +5,12 @@ import { apiRequest, queryClient } from './client';
 // RequestState 表示 Relay 请求的实时状态。
 export type RequestState = 'running' | 'committed' | 'success' | 'failed' | 'canceled';
 
+// GroupRouteMode 表示分组处理请求的路由模式。
+export type GroupRouteMode = 'manual' | 'failover';
+
+// RouteSource 表示单次选路命中当前目标节点的实际来源。
+export type RouteSource = 'manual' | 'primary' | 'failover' | 'affinity' | 'probe';
+
 // RelayUsage 保存请求结束后确认的统一 Token 用量。
 export interface RelayUsage {
     prompt_tokens: number;
@@ -32,6 +38,8 @@ export interface RelayLogOverview {
     protocol: number;
     group_id: number;
     group_name: string;
+    group_mode?: GroupRouteMode;
+    route_source?: RouteSource;
     api_key_name: string;
     streaming: boolean;
     usage: RelayUsage;
@@ -72,6 +80,8 @@ export interface AttemptRecord {
     dispatch_cycle: number;
     group_id: number;
     group_name: string;
+    group_mode?: GroupRouteMode;
+    route_source?: RouteSource;
     group_config_version?: number;
     group_item_id: number;
     channel_id: number;

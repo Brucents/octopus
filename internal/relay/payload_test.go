@@ -170,7 +170,7 @@ func TestRequestStateStoresValidJSONForOversizedImageRequestAndResponse(t *testi
 		bigBase64,
 	)
 
-	req := newRequestState(context.Background(), "gofish", "", 1, "g", model.ProtocolOpenAIChatCompletion, false, rawReq, 0)
+	req := newRequestState(context.Background(), "gofish", "", 1, "g", model.GroupModeFailover, model.ProtocolOpenAIChatCompletion, false, rawReq, 0)
 	payload, ok := RequestPayload(req.requestID())
 	if !ok {
 		t.Fatalf("expected request payload to exist")

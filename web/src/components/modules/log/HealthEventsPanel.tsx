@@ -158,8 +158,8 @@ export function HealthEventsPanel({
                         )}
                         {event.trigger_request_id && (
                             <span className="font-mono text-[10px]">
+                                {event.trigger_attempt_no > 0 ? `#${event.trigger_attempt_no} ` : ''}
                                 {event.trigger_request_id}
-                                {event.trigger_attempt_no > 0 ? ` #${event.trigger_attempt_no}` : ''}
                             </span>
                         )}
                     </div>

@@ -29,7 +29,9 @@ import { githubLightTheme } from '@uiw/react-json-view/githubLight';
 import { useTheme } from '@/provider/theme';
 import {
     type AttemptRecord,
+    type GroupRouteMode,
     type RelayLogOverview,
+    type RouteSource,
     useLogAttempts,
     useLogRequestBody,
     useLogResponseBody,
@@ -125,6 +127,59 @@ function formatCancelReason(reason: string | undefined, t: ReturnType<typeof use
     }
 }
 
+function formatGroupModeBadge(
+    mode: GroupRouteMode | undefined,
+    t: ReturnType<typeof useTranslations<'log.card'>>,
+): { label: string; className: string } | null {
+    if (mode === 'manual') {
+        return {
+            label: t('modeManual'),
+            className: 'border-border/70 bg-muted/60 text-muted-foreground',
+        };
+    }
+    if (mode === 'failover') {
+        return {
+            label: t('modeFailover'),
+            className: 'border-primary/25 bg-primary/10 text-primary',
+        };
+    }
+    return null;
+}
+
+function formatRouteSourceBadge(
+    source: RouteSource | undefined,
+    isProbeFallback: boolean | undefined,
+    includePrimary: boolean,
+    t: ReturnType<typeof useTranslations<'log.card'>>,
+): { label: string; className: string } | null {
+    const resolved = source ?? (isProbeFallback ? 'probe' : undefined);
+    switch (resolved) {
+        case 'failover':
+            return {
+                label: t('routeSourceFailover'),
+                className: 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400',
+            };
+        case 'affinity':
+            return {
+                label: t('routeSourceAffinity'),
+                className: 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400',
+            };
+        case 'probe':
+            return {
+                label: t('routeSourceProbe'),
+                className: 'border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400',
+            };
+        case 'primary':
+            if (!includePrimary) return null;
+            return {
+                label: t('routeSourcePrimary'),
+                className: 'border-border/70 bg-muted/50 text-muted-foreground',
+            };
+        default:
+            return null;
+    }
+}
+
 function formatRouteAction(attempt: AttemptRecord, t: ReturnType<typeof useTranslations<'log.card'>>): { label: string; tone: 'red' | 'orange' | 'green' | 'muted' } | null {
     if (attempt.status === 'success') return { label: t('attemptSuccess'), tone: 'green' };
     if (attempt.status === 'interrupted') return { label: t('attemptInterrupted'), tone: 'muted' };
@@ -136,6 +191,8 @@ function formatRouteAction(attempt: AttemptRecord, t: ReturnType<typeof useTrans
             return { label: t('actionProbeFailed'), tone: 'red' };
         case 'failover_next_node':
             return { label: t('actionFailover'), tone: 'orange' };
+        case 'manual_retry_backoff':
+            return { label: t('actionManualRetryBackoff'), tone: 'orange' };
         case 'retry_same_node':
             return { label: t('actionRetrySameNode'), tone: 'orange' };
         case 'ignored':
@@ -144,6 +201,106 @@ function formatRouteAction(attempt: AttemptRecord, t: ReturnType<typeof useTrans
             if (attempt.status === 'failed') return { label: t('attemptFailed'), tone: 'red' };
             return null;
     }
+}
+
+function formatFailurePhase(phase: string | undefined, t: ReturnType<typeof useTranslations<'log.card'>>): string {
+    switch (phase) {
+        case undefined:
+        case '':
+        case 'upstream_request':
+        case 'canceled':
+        case 'interrupted':
+            return '';
+        case 'build_outbound':
+            return t('phaseBuildOutbound');
+        default:
+            return phase;
+    }
+}
+
+function formatFailureClass(failureClass: string | undefined, t: ReturnType<typeof useTranslations<'log.card'>>): string {
+    switch (failureClass) {
+        case 'key_invalid':
+            return t('failureClassKeyInvalid');
+        case 'key_cooldown':
+            return t('failureClassKeyCooldown');
+        case 'grant_cooldown':
+            return t('failureClassGrantCooldown');
+        case 'node':
+            return t('failureClassNode');
+        case 'other':
+            return t('failureClassOther');
+        default:
+            return failureClass || '';
+    }
+}
+
+function formatAttemptDecisionReason(
+    reason: string | undefined,
+    t: ReturnType<typeof useTranslations<'log.card'>>,
+    healthT: ReturnType<typeof useTranslations<'log.health'>>,
+): string {
+    switch (reason) {
+        case 'node_attempts_exhausted':
+            return healthT('reasons.nodeAttemptsExhausted');
+        case 'no_healthy_credentials':
+            return healthT('reasons.noHealthyCredentials');
+        case 'distinct_key_failures':
+            return healthT('reasons.distinctKeyFailures');
+        case 'probe_failed':
+            return healthT('reasons.probeFailed');
+        case 'grant_access_error':
+            return healthT('reasons.grantAccessError');
+        case 'manual_attempts_exhausted':
+            return t('reasonManualAttemptsExhausted');
+        case 'non_node_error_failover':
+            return t('reasonNonNodeErrorFailover');
+        case 'key_invalid_switch_key':
+        case 'key_cooling_switch_key':
+            return t('reasonSwitchKey');
+        case 'retry_within_budget':
+            return t('reasonRetryWithinBudget');
+        case 'admin_interrupt':
+            return t('cancelAdminInterrupt');
+        default:
+            return reason || '';
+    }
+}
+
+function formatAttemptDiagnostics(
+    attempt: AttemptRecord,
+    t: ReturnType<typeof useTranslations<'log.card'>>,
+    healthT: ReturnType<typeof useTranslations<'log.health'>>,
+): { parts: string[]; rawTitle: string } {
+    const parts: string[] = [];
+    const phaseLabel = formatFailurePhase(attempt.failure_phase, t);
+    const classLabel = formatFailureClass(attempt.failure_class, t);
+    const reasonLabel = formatAttemptDecisionReason(attempt.decision_reason, t, healthT);
+
+    if (phaseLabel) parts.push(phaseLabel);
+    if (classLabel) parts.push(classLabel);
+    if (reasonLabel) parts.push(reasonLabel);
+
+    const hasDiagnostics = parts.length > 0 || Boolean(attempt.attempts_used);
+    if (hasDiagnostics && attempt.dispatch_cycle > 1) {
+        parts.push(t('dispatchCycleMeta', { cycle: attempt.dispatch_cycle }));
+    }
+    if (attempt.attempts_used) {
+        parts.push(t('attemptBudgetMeta', {
+            used: attempt.attempts_used,
+            limit: attempt.attempt_budget || attempt.attempts_used,
+        }));
+    }
+
+    const rawTitle = [
+        attempt.failure_phase,
+        attempt.failure_class,
+        attempt.decision_reason,
+        attempt.dispatch_cycle > 1 ? `cycle=${attempt.dispatch_cycle}` : '',
+        attempt.attempts_used ? `${attempt.attempts_used}/${attempt.attempt_budget || attempt.attempts_used}` : '',
+    ].filter(Boolean).join(' · ');
+
+    return { parts, rawTitle };
 }
 
 // LogMetrics 渲染时间、API Key、耗时、费用和 Token 指标; 卡片与弹窗底部共用同一组结构化条目。
@@ -301,6 +458,7 @@ function JsonContent({
 // LogDetail 渲染日志详情弹窗内容, 仅在弹窗打开期间挂载, 所有尝试轨迹均直接由服务端拉取。
 function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
     const t = useTranslations('log.card');
+    const healthT = useTranslations('log.health');
     const statusT = useTranslations('log.status');
     const tCommon = useTranslations('common');
     const [leftTab, setLeftTab] = useState<'request' | 'group'>('group');
@@ -336,6 +494,8 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
 
     const actualModel = log.target_model || log.model;
     const { Icon, className: iconClassName } = getModelIcon(actualModel);
+    const groupModeBadge = formatGroupModeBadge(log.group_mode, t);
+    const routeSourceBadge = formatRouteSourceBadge(log.route_source, false, false, t);
     const errorText = log.error ?? '';
     const requestFailed = log.status === 'failed' || log.status === 'canceled';
     const responseCommitted = log.status === 'committed';
@@ -368,6 +528,11 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                     <Icon aria-hidden="true" className={cn('hidden shrink-0 md:block', iconClassName)} width={28} height={28} />
                     <span className="shrink-0 text-xs text-muted-foreground/70"><span className="md:hidden">{PROTOCOL_LABELS[log.protocol]?.charAt(0) ?? '-'}</span><span className="hidden md:inline">{PROTOCOL_LABELS[log.protocol] ?? '-'}</span></span>
                     <span className="min-w-0 truncate font-semibold text-card-foreground">{log.model || t('unknownModel')}</span>
+                    {groupModeBadge && (
+                        <Badge variant="outline" className={cn('shrink-0 px-1.5 py-0 text-[11px] font-medium', groupModeBadge.className)}>
+                            {groupModeBadge.label}
+                        </Badge>
+                    )}
                     {log.reasoning_effort && (
                         <Badge variant="outline" className="max-w-32 bg-violet-500/10 px-1.5 py-0 text-xs text-violet-700 dark:text-violet-300">
                             <Brain aria-hidden="true" />
@@ -387,6 +552,11 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                         {log.target_channel_key || '-'}
                     </Badge>
                     <span className="min-w-0 truncate text-muted-foreground" title={actualModel}>{actualModel}</span>
+                    {routeSourceBadge && (
+                        <Badge variant="outline" className={cn('shrink-0 px-1.5 py-0 text-[11px] font-medium', routeSourceBadge.className)}>
+                            {routeSourceBadge.label}
+                        </Badge>
+                    )}
                     {log.failed_attempt_count > 0 && log.status === 'success' && (
                         <Badge variant="outline" className="shrink-0 border-orange-500/30 bg-orange-500/10 px-1.5 py-0 text-[11px] text-orange-600 dark:text-orange-400">
                             <History className="mr-1 size-3" />
@@ -712,6 +882,9 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                         )}
                                         {attempts.map((attempt) => {
                                             const actionBadge = formatRouteAction(attempt, t);
+                                            const attemptModeBadge = formatGroupModeBadge(attempt.group_mode, t);
+                                            const attemptSourceBadge = formatRouteSourceBadge(attempt.route_source, attempt.is_probe, true, t);
+                                            const diagnostics = formatAttemptDiagnostics(attempt, t, healthT);
                                             const errContent = attempt.error_detail || attempt.error_summary || '';
                                             return (
                                                 <div key={attempt.attempt_no} className="flex flex-col gap-1.5 px-3 py-2.5 text-xs">
@@ -722,15 +895,20 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                         <span className="shrink-0 text-muted-foreground font-medium">
                                                             {t('attemptIndex', { index: attempt.attempt_no })}
                                                         </span>
+                                                        {attemptModeBadge && (
+                                                            <Badge variant="outline" className={cn('px-1 py-0 text-[10px]', attemptModeBadge.className)}>
+                                                                {attemptModeBadge.label}
+                                                            </Badge>
+                                                        )}
                                                         <span className="shrink-0 font-semibold text-foreground">
                                                             {attempt.channel_name} · {attempt.key_name}
                                                         </span>
                                                         <span className="text-[11px] text-muted-foreground truncate">
                                                             {attempt.target_model}
                                                         </span>
-                                                        {attempt.is_probe && (
-                                                            <Badge variant="outline" className="px-1 py-0 text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
-                                                                {t('probeBadge')}
+                                                        {attemptSourceBadge && (
+                                                            <Badge variant="outline" className={cn('px-1 py-0 text-[10px]', attemptSourceBadge.className)}>
+                                                                {attemptSourceBadge.label}
                                                             </Badge>
                                                         )}
                                                         {attempt.http_status ? (
@@ -770,16 +948,17 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                             />
                                                         ) : null}
                                                     </div>
-                                                    {(attempt.failure_class || attempt.decision_reason || attempt.failure_phase) && (
-                                                        <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
-                                                            {attempt.failure_phase && <span>{attempt.failure_phase}</span>}
-                                                            {attempt.failure_class && <span>· {attempt.failure_class}</span>}
-                                                            {attempt.decision_reason && <span>· {attempt.decision_reason}</span>}
-                                                            {attempt.attempts_used ? (
-                                                                <span className="tabular-nums">
-                                                                    · {attempt.attempts_used}/{attempt.attempt_budget || attempt.attempts_used}
+                                                    {diagnostics.parts.length > 0 && (
+                                                        <div
+                                                            className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums"
+                                                            title={diagnostics.rawTitle || undefined}
+                                                        >
+                                                            {diagnostics.parts.map((part, index) => (
+                                                                <span key={`${index}-${part}`} className="inline-flex items-center gap-1.5">
+                                                                    {index > 0 && <span aria-hidden="true">·</span>}
+                                                                    <span>{part}</span>
                                                                 </span>
-                                                            ) : null}
+                                                            ))}
                                                         </div>
                                                     )}
                                                     {errContent && (
@@ -864,6 +1043,8 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
     const [now, setNow] = useState(() => Date.now());
     const actualModel = log.target_model || log.model;
     const { Icon, className: iconClassName } = getModelIcon(actualModel);
+    const groupModeBadge = formatGroupModeBadge(log.group_mode, t);
+    const routeSourceBadge = formatRouteSourceBadge(log.route_source, false, false, t);
     const requestRunning = log.status === 'running' || log.status === 'committed';
 
     // 仅在请求进行中或弹窗打开时按 500ms 刷新, 避免已完成日志持续触发重渲染。
@@ -925,6 +1106,11 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                 <span className="font-semibold text-card-foreground truncate">
                                     {log.model || t('unknownModel')}
                                 </span>
+                                {groupModeBadge && (
+                                    <Badge variant="outline" className={cn('shrink-0 px-1.5 py-0 text-[11px] font-medium', groupModeBadge.className)}>
+                                        {groupModeBadge.label}
+                                    </Badge>
+                                )}
                                 {log.reasoning_effort && (
                                     <Badge variant="secondary" className="max-w-32 bg-violet-500/10 px-1.5 py-0 text-xs text-violet-700 dark:text-violet-300">
                                         <Brain aria-hidden="true" />
@@ -946,6 +1132,11 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                 <span className="text-muted-foreground truncate">
                                     {actualModel}
                                 </span>
+                                {routeSourceBadge && (
+                                    <Badge variant="outline" className={cn('shrink-0 px-1.5 py-0 text-[10px] font-medium', routeSourceBadge.className)}>
+                                        {routeSourceBadge.label}
+                                    </Badge>
+                                )}
                                 {log.status === 'success' && log.failed_attempt_count > 0 && (
                                     <Badge variant="outline" className="shrink-0 border-orange-500/30 bg-orange-500/10 px-1.5 py-0 text-[10px] text-orange-600 dark:text-orange-400">
                                         <AlertTriangle className="mr-0.5 size-2.5" />

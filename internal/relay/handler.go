@@ -96,7 +96,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 		if parsed, parseErr := inbound.TransformRequest(c.Request.Context(), raw); parseErr == nil {
 			reasoningEffort = parsed.ReasoningEffort
 		}
-		request := newRequestState(c.Request.Context(), metadata.Model, reasoningEffort, group.ID, group.Name, requestProtocol, metadata.Streaming, string(raw.Body), c.GetInt("api_key_id"))
+		request := newRequestState(c.Request.Context(), metadata.Model, reasoningEffort, group.ID, group.Name, group.Mode, requestProtocol, metadata.Streaming, string(raw.Body), c.GetInt("api_key_id"))
 		ctx := request.requestCtx
 
 		// 跟踪当前活跃资源，确保发生 panic 或异常退出时释放探测槽、关闭流连接并定稿请求，避免僵尸记录。
@@ -161,7 +161,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			// 分组配置和成员随时可改, 故每轮重新读取; 分组被删除时等待它重新出现。
 			group, err = op.GroupGetByName(metadata.Model)
 			if err != nil {
-				if !request.wait(ctx, model.DefaultGroupRelayConfig().MemberRetryIntervalSeconds, "group_missing") {
+				if !request.wait(ctx, model.DefaultGroupRelayConfig().MemberRetryIntervalSeconds, "group_missing", "") {
 					handlePreCommitCancel()
 					return
 				}
@@ -172,7 +172,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 			// 避免等待期间人工切换节点、停用渠道或替换凭据被旧选路结果覆盖。
 			selection := selectGroupTarget(group, triedItems, brokenItems, triedNodes, nextRetryAt, request.requestID(), request.currentRound()+1)
 			if selection.waitFor > 0 {
-				if !request.waitDuration(ctx, selection.waitFor, selection.waitReason) {
+				if !request.waitDuration(ctx, selection.waitFor, selection.waitReason, group.Mode) {
 					handlePreCommitCancel()
 					return
 				}
@@ -187,7 +187,7 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 					clear(nextRetryAt)
 					dispatchCycle++
 				}
-				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds, selection.waitReason) {
+				if !request.wait(ctx, group.RelayConfig.MemberRetryIntervalSeconds, selection.waitReason, group.Mode) {
 					handlePreCommitCancel()
 					return
 				}
@@ -234,6 +234,8 @@ func Forward(format llm.APIFormat) gin.HandlerFunc {
 				DispatchCycle:      dispatchCycle,
 				GroupID:            group.ID,
 				GroupName:          group.Name,
+				GroupMode:          group.Mode,
+				RouteSource:        selection.routeSource,
 				GroupConfigVersion: group.ConfigVersion,
 				GroupItemID:        item.ID,
 				ChannelID:          channel.ID,

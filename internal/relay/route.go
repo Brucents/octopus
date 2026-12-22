@@ -59,7 +59,7 @@ type RouteFailureDecision struct {
 	KeyAction          string // "" | "invalid" | "cooling"
 	GrantAction        string // "" | "cooldown"
 	NodeAction         string // "" | "circuit_open" | "probe_failed"
-	RouteAction        string // "retry_same_node" | "failover_next_node" | "node_circuit_open" | "probe_failed" | "ignored"
+	RouteAction        string // "retry_same_node" | "failover_next_node" | "manual_retry_backoff" | "node_circuit_open" | "probe_failed" | "ignored"
 	DecisionReason     string
 	CooldownUntil      int64
 	IsProbe            bool
@@ -70,17 +70,26 @@ type RouteFailureDecision struct {
 	HealthEventIDs     []string
 }
 
+const (
+	routeSourceManual   = "manual"
+	routeSourcePrimary  = "primary"
+	routeSourceFailover = "failover"
+	routeSourceAffinity = "affinity"
+	routeSourceProbe    = "probe"
+)
+
 // routeSelection 是单次选路与配置校验的原子结果。
 type routeSelection struct {
-	item       model.GroupItem
-	grant      model.ChannelGrant
-	channel    model.Channel
-	attempt    KeyAttempt
-	routeSeq   uint64        // 选路单调序号，绑定探测所有权与授权/节点冷却顺序保护。
-	isProbe    bool          // true 表示本次选路占用了该节点的熔断恢复探测槽。
-	waitFor    time.Duration // > 0 表示命中节点仅有已尝试凭据且尚未到达重试间隔，需等待后重新选路。
-	waitReason string        // 当 waitFor > 0 或 exhausted == true 时给出可读等待原因码。
-	exhausted  bool          // true 表示本轮全部候选耗尽，需等待下一轮。
+	item        model.GroupItem
+	grant       model.ChannelGrant
+	channel     model.Channel
+	attempt     KeyAttempt
+	routeSeq    uint64        // 选路单调序号，绑定探测所有权与授权/节点冷却顺序保护。
+	isProbe     bool          // true 表示本次选路占用了该节点的熔断恢复探测槽。
+	routeSource string        // 本次实际选路来源：manual | primary | failover | affinity | probe。
+	waitFor     time.Duration // > 0 表示命中节点仅有已尝试凭据且尚未到达重试间隔，需等待后重新选路。
+	waitReason  string        // 当 waitFor > 0 或 exhausted == true 时给出可读等待原因码。
+	exhausted   bool          // true 表示本轮全部候选耗尽，需等待下一轮。
 }
 
 const routeStreamBuffer = 32
@@ -284,7 +293,7 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 	nodes := orderedNodes(group.Items)
 	retryCap := time.Duration(group.RelayConfig.MemberRetryIntervalSeconds) * time.Second
 
-	tryNode := func(node routeNode, cooling bool) (routeSelection, bool) {
+	tryNode := func(node routeNode, cooling bool, source string) (routeSelection, bool) {
 		if len(node.items) == 0 {
 			return routeSelection{}, false
 		}
@@ -352,12 +361,13 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 				attempt := BeginKeyAttempt(grant.ChannelKey.ID, grant.ChannelModel.ChannelID)
 				publishRouteLocked(group, route)
 				return routeSelection{
-					item:     item,
-					grant:    grant,
-					channel:  channel,
-					attempt:  attempt,
-					routeSeq: seq,
-					isProbe:  cooling,
+					item:        item,
+					grant:       grant,
+					channel:     channel,
+					attempt:     attempt,
+					routeSeq:    seq,
+					isProbe:     cooling,
+					routeSource: source,
 				}, true
 			}
 			if !untriedOnly && earliestWait > 0 {
@@ -383,7 +393,7 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 				if node.id != active.ChannelModelID {
 					continue
 				}
-				if selection, ok := tryNode(node, false); ok {
+				if selection, ok := tryNode(node, false, routeSourceManual); ok {
 					result = selection
 					found = true
 				}
@@ -397,6 +407,22 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 		return result
 	}
 
+	// 找到当前配置中首个拥有可用成员的节点作为首选节点，避免静态禁用渠道排首位时误报为故障转移。
+	findPrimaryNodeID := func(skipExcluded bool) int {
+		for _, node := range nodes {
+			if skipExcluded && excludeNodes[node.id] {
+				continue
+			}
+			for _, item := range node.items {
+				if item.Available {
+					return node.id
+				}
+			}
+		}
+		return 0
+	}
+	primaryNodeID := findPrimaryNodeID(false)
+
 	if route.AffinityUntil <= now {
 		route.AffinityUntil = 0
 	}
@@ -408,7 +434,11 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 			if _, cooling := route.NodeCooldowns[node.id]; cooling {
 				break
 			}
-			if selection, ok := tryNode(node, false); ok {
+			source := routeSourceAffinity
+			if node.id == primaryNodeID {
+				source = routeSourcePrimary
+			}
+			if selection, ok := tryNode(node, false, source); ok {
 				routeMu.Unlock()
 				if probeStartedEvent != nil {
 					op.RecordHealthEvent(*probeStartedEvent)
@@ -430,12 +460,22 @@ func selectGroupTarget(group model.Group, triedItems, brokenItems, excludeNodes 
 			continue
 		}
 		allCircuitOpen = false
-		if selection, ok := tryNode(node, cooling); ok {
+		source := routeSourceFailover
+		if cooling {
+			source = routeSourceProbe
+		} else if primaryNodeID == 0 || node.id == primaryNodeID {
+			source = routeSourcePrimary
+		}
+		if selection, ok := tryNode(node, cooling, source); ok {
 			routeMu.Unlock()
 			if probeStartedEvent != nil {
 				op.RecordHealthEvent(*probeStartedEvent)
 			}
 			return selection
+		}
+		// 若首选节点在实时校验中发现渠道已停用，将首选资格顺延至下一个配置可用节点。
+		if node.id == primaryNodeID && excludeNodes[node.id] {
+			primaryNodeID = findPrimaryNodeID(true)
 		}
 	}
 	waitReason := "no_available_member"
@@ -774,14 +814,23 @@ func recordRouteFailureWithDecision(group model.Group, itemID int, attempt KeyAt
 			CooldownUntil:      until,
 		})
 	} else if exhausted {
-		decision.RouteAction = "failover_next_node"
-		if decision.DecisionReason == "" {
-			if latest.Mode == model.GroupModeManual {
-				decision.DecisionReason = "manual_attempts_exhausted"
-			} else if class == failureOther {
-				decision.DecisionReason = "non_node_error_failover"
-			} else {
-				decision.DecisionReason = "node_attempts_exhausted"
+		if latest.Mode == model.GroupModeManual {
+			decision.RouteAction = "manual_retry_backoff"
+			if decision.DecisionReason == "" {
+				if !healthy {
+					decision.DecisionReason = "no_healthy_credentials"
+				} else {
+					decision.DecisionReason = "manual_attempts_exhausted"
+				}
+			}
+		} else {
+			decision.RouteAction = "failover_next_node"
+			if decision.DecisionReason == "" {
+				if class == failureOther {
+					decision.DecisionReason = "non_node_error_failover"
+				} else {
+					decision.DecisionReason = "node_attempts_exhausted"
+				}
 			}
 		}
 	} else {

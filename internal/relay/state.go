@@ -58,9 +58,11 @@ type RequestSummary struct {
 	Model              string         `json:"model"`
 	ReasoningEffort    string         `json:"reasoning_effort"`
 	Protocol           model.Protocol `json:"protocol"`
-	GroupID            int            `json:"group_id"`
-	GroupName          string         `json:"group_name"`
-	APIKeyName         string         `json:"api_key_name"`
+	GroupID            int             `json:"group_id"`
+	GroupName          string          `json:"group_name"`
+	GroupMode          model.GroupMode `json:"group_mode,omitempty"`
+	RouteSource        string          `json:"route_source,omitempty"`
+	APIKeyName         string          `json:"api_key_name"`
 	Streaming          bool           `json:"streaming"`
 	Usage              llm.Usage      `json:"usage"`
 	UsageStatus        string         `json:"usage_status,omitempty"`
@@ -99,9 +101,11 @@ type AttemptRecord struct {
 	RequestID          string         `json:"request_id"`
 	AttemptNo          int            `json:"attempt_no"`
 	DispatchCycle      int            `json:"dispatch_cycle"`
-	GroupID            int            `json:"group_id"`
-	GroupName          string         `json:"group_name"`
-	GroupConfigVersion uint64         `json:"group_config_version,omitempty"`
+	GroupID            int             `json:"group_id"`
+	GroupName          string          `json:"group_name"`
+	GroupMode          model.GroupMode `json:"group_mode,omitempty"`
+	RouteSource        string          `json:"route_source,omitempty"`
+	GroupConfigVersion uint64          `json:"group_config_version,omitempty"`
 	GroupItemID        int            `json:"group_item_id"`
 	ChannelID          int            `json:"channel_id"`
 	ChannelName        string         `json:"channel_name"`
@@ -163,6 +167,8 @@ type attemptStartInput struct {
 	DispatchCycle      int
 	GroupID            int
 	GroupName          string
+	GroupMode          model.GroupMode
+	RouteSource        string
 	GroupConfigVersion uint64
 	GroupItemID        int
 	ChannelID          int
@@ -262,7 +268,7 @@ func truncatePayloadUTF8(raw string, maxBytes int) (string, bool) {
 }
 
 // newRequestState 分配跨进程唯一 RequestID 并登记初始运行状态。
-func newRequestState(ctx context.Context, modelName, reasoningEffort string, groupID int, groupName string, protocol model.Protocol, streaming bool, body string, apiKeyID int) *RequestState {
+func newRequestState(ctx context.Context, modelName, reasoningEffort string, groupID int, groupName string, groupMode model.GroupMode, protocol model.Protocol, streaming bool, body string, apiKeyID int) *RequestState {
 	requestCtx, requestCancel := context.WithCancelCause(ctx)
 	apiKeyName := ""
 	if apiKeyID > 0 {
@@ -295,6 +301,7 @@ func newRequestState(ctx context.Context, modelName, reasoningEffort string, gro
 			Protocol:           protocol,
 			GroupID:            groupID,
 			GroupName:          groupName,
+			GroupMode:          groupMode,
 			APIKeyName:         apiKeyName,
 			Streaming:          streaming,
 			Phase:              "selecting",
@@ -336,18 +343,23 @@ func (r *RequestState) isFinalized() bool {
 	return r.finalized
 }
 
-// setWaiting 记录选路或退避等待原因，供前端展示而非盲目转圈。
-func (r *RequestState) setWaiting(reason string) {
+// setWaiting 记录选路或退避等待原因，并同步最新分组模式，供前端展示而非盲目转圈。
+func (r *RequestState) setWaiting(reason string, groupMode model.GroupMode) {
 	mu.Lock()
 	defer mu.Unlock()
 	if r.finalized {
 		return
 	}
-	if r.summary.Phase == "waiting" && r.summary.WaitReason == reason && !r.summary.Sending {
+	nextMode := r.summary.GroupMode
+	if groupMode != "" {
+		nextMode = groupMode
+	}
+	if r.summary.Phase == "waiting" && r.summary.WaitReason == reason && !r.summary.Sending && r.summary.GroupMode == nextMode {
 		return
 	}
 	r.summary.Phase = "waiting"
 	r.summary.WaitReason = reason
+	r.summary.GroupMode = nextMode
 	r.summary.Sending = false
 	publishUpsertLocked(r)
 }
@@ -370,6 +382,10 @@ func (r *RequestState) startRound(cancel context.CancelCauseFunc, input attemptS
 	if input.GroupName != "" {
 		r.summary.GroupName = input.GroupName
 	}
+	if input.GroupMode != "" {
+		r.summary.GroupMode = input.GroupMode
+	}
+	r.summary.RouteSource = input.RouteSource
 	r.summary.TargetChannelID = input.ChannelID
 	r.summary.TargetChannelName = input.ChannelName
 	r.summary.TargetChannelKeyID = input.ChannelKeyID
@@ -391,6 +407,8 @@ func (r *RequestState) startRound(cancel context.CancelCauseFunc, input attemptS
 		DispatchCycle:      input.DispatchCycle,
 		GroupID:            input.GroupID,
 		GroupName:          input.GroupName,
+		GroupMode:          input.GroupMode,
+		RouteSource:        input.RouteSource,
 		GroupConfigVersion: input.GroupConfigVersion,
 		GroupItemID:        input.GroupItemID,
 		ChannelID:          input.ChannelID,
@@ -589,14 +607,14 @@ func CancelRequest(identifier string) ControlResult {
 }
 
 // wait 在重新选择目标之前退避 seconds 秒；客户端断开或人工取消时定稿并返回 false。
-func (r *RequestState) wait(ctx context.Context, seconds int, reason string) bool {
-	return r.waitDuration(ctx, time.Duration(seconds)*time.Second, reason)
+func (r *RequestState) wait(ctx context.Context, seconds int, reason string, groupMode model.GroupMode) bool {
+	return r.waitDuration(ctx, time.Duration(seconds)*time.Second, reason, groupMode)
 }
 
 // waitDuration 在重新选择目标之前退避指定时长；退避期间取消则返回 false（由调用方统一处理响应与定稿）。
-func (r *RequestState) waitDuration(ctx context.Context, duration time.Duration, reason string) bool {
+func (r *RequestState) waitDuration(ctx context.Context, duration time.Duration, reason string, groupMode model.GroupMode) bool {
 	if reason != "" {
-		r.setWaiting(reason)
+		r.setWaiting(reason, groupMode)
 	}
 	if duration <= 0 {
 		return ctx.Err() == nil

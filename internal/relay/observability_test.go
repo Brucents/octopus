@@ -55,6 +55,9 @@ func TestFailoverSuccessRetainsAttemptsAndPersistsCircuitReason(t *testing.T) {
 	if summary.Status != StatusSuccess {
 		t.Fatalf("status=%s, want success", summary.Status)
 	}
+	if summary.GroupMode != model.GroupModeFailover || summary.RouteSource != routeSourceFailover {
+		t.Fatalf("group_mode=%q route_source=%q, want failover/failover", summary.GroupMode, summary.RouteSource)
+	}
 	if summary.AttemptCount != 3 || summary.FailedAttemptCount != 2 {
 		t.Fatalf("attempt_count=%d failed=%d, want 3/2", summary.AttemptCount, summary.FailedAttemptCount)
 	}
@@ -73,14 +76,23 @@ func TestFailoverSuccessRetainsAttemptsAndPersistsCircuitReason(t *testing.T) {
 	if attemptsResp.Attempts[0].ChannelName != "A" || attemptsResp.Attempts[0].Status != "failed" || attemptsResp.Attempts[0].HTTPStatus != 502 {
 		t.Fatalf("attempt 1 mismatch: %+v", attemptsResp.Attempts[0])
 	}
+	if attemptsResp.Attempts[0].GroupMode != model.GroupModeFailover || attemptsResp.Attempts[0].RouteSource != routeSourcePrimary {
+		t.Fatalf("attempt 1 route meta mismatch: %+v", attemptsResp.Attempts[0])
+	}
 	if attemptsResp.Attempts[1].RouteAction != "circuit_open" || attemptsResp.Attempts[1].DecisionReason != "node_attempts_exhausted" || len(attemptsResp.Attempts[1].HealthEventIDs) == 0 {
 		t.Fatalf("attempt 2 did not record circuit_open decision: %+v", attemptsResp.Attempts[1])
+	}
+	if attemptsResp.Attempts[1].GroupMode != model.GroupModeFailover || attemptsResp.Attempts[1].RouteSource != routeSourcePrimary {
+		t.Fatalf("attempt 2 route meta mismatch: %+v", attemptsResp.Attempts[1])
 	}
 	if strings.Contains(attemptsResp.Attempts[1].ErrorDetail, "test-value-key-001") {
 		t.Fatalf("raw api key leaked into attempt error detail: %q", attemptsResp.Attempts[1].ErrorDetail)
 	}
 	if attemptsResp.Attempts[2].ChannelName != "B" || attemptsResp.Attempts[2].Status != "success" {
 		t.Fatalf("attempt 3 mismatch: %+v", attemptsResp.Attempts[2])
+	}
+	if attemptsResp.Attempts[2].GroupMode != model.GroupModeFailover || attemptsResp.Attempts[2].RouteSource != routeSourceFailover {
+		t.Fatalf("attempt 3 route meta mismatch: %+v", attemptsResp.Attempts[2])
 	}
 
 	// 验证路由快照保留熔断原因详情。
@@ -106,11 +118,11 @@ func TestFailoverSuccessRetainsAttemptsAndPersistsCircuitReason(t *testing.T) {
 // TestLongRequestDoesNotSelfEvictOnFinish 验证按完成顺序 FIFO 淘汰：长请求在 200+ 个短请求之后完成不会被立即自删。
 func TestLongRequestDoesNotSelfEvictOnFinish(t *testing.T) {
 	resetRelayRuntime(t)
-	longReq := newRequestState(context.Background(), "m", "", 1, "g", model.ProtocolOpenAIChatCompletion, false, `{"model":"m"}`, 0)
+	longReq := newRequestState(context.Background(), "m", "", 1, "g", model.GroupModeFailover, model.ProtocolOpenAIChatCompletion, false, `{"model":"m"}`, 0)
 
 	// 先完成 maxFinished 个更新 ID 的短请求。
 	for i := 0; i < maxFinished; i++ {
-		shortReq := newRequestState(context.Background(), "m", "", 1, "g", model.ProtocolOpenAIChatCompletion, false, `{"model":"m"}`, 0)
+		shortReq := newRequestState(context.Background(), "m", "", 1, "g", model.GroupModeFailover, model.ProtocolOpenAIChatCompletion, false, `{"model":"m"}`, 0)
 		shortReq.markSucceeded(`{"ok":true}`, nil, "missing")
 	}
 
@@ -126,7 +138,7 @@ func TestLongRequestDoesNotSelfEvictOnFinish(t *testing.T) {
 // TestClearBroadcastsClearedEvent 验证 Clear() 向 SSE 订阅者广播 cleared 事件。
 func TestClearBroadcastsClearedEvent(t *testing.T) {
 	resetRelayRuntime(t)
-	req := newRequestState(context.Background(), "m", "", 1, "g", model.ProtocolOpenAIChatCompletion, false, `{}`, 0)
+	req := newRequestState(context.Background(), "m", "", 1, "g", model.GroupModeFailover, model.ProtocolOpenAIChatCompletion, false, `{}`, 0)
 	req.markSucceeded(`{"ok":true}`, nil, "missing")
 
 	snap, stream := OpenRequestStream()
@@ -291,6 +303,9 @@ func TestAdminCancelPreCommitReturnsErrorStatus(t *testing.T) {
 	CloseRequestStream(s2)
 	if len(snap.Items) != 1 || snap.Items[0].Status != StatusCanceled || snap.Items[0].CancelReason != "admin_cancel" {
 		t.Fatalf("unexpected summary after admin cancel: %+v", snap.Items)
+	}
+	if snap.Items[0].GroupMode != model.GroupModeManual || snap.Items[0].RouteSource != "" {
+		t.Fatalf("unexpected route metadata after manual waiting cancel: %+v", snap.Items[0])
 	}
 }
 
@@ -468,5 +483,196 @@ func TestDeletedGroupLateFailureDoesNotRecreateRoute(t *testing.T) {
 	routeMu.Unlock()
 	if recreated {
 		t.Fatal("deleted group route state was recreated by late failure")
+	}
+}
+
+// TestRouteSourceAffinityProbeAndDisabledFirstNode 验证亲和直达、恢复探测与首位渠道禁用不误报故障转移。
+func TestRouteSourceAffinityProbeAndDisabledFirstNode(t *testing.T) {
+	setupForwardDB(t)
+
+	failA := true
+	serverA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failA {
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `{"error":{"message":"node A down"}}`)
+			return
+		}
+		writeForwardSuccess(w)
+	}))
+	defer serverA.Close()
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeForwardSuccess(w)
+	}))
+	defer serverB.Close()
+
+	chA := createForwardChannel(t, "A", serverA.URL, 1)
+	chB := createForwardChannel(t, "B", serverB.URL, 1)
+	group := createForwardGroup(t, "affinity-model", model.GroupKeyStrategyPriority, chA.ID, chB.ID)
+	cfg := group.RelayConfig
+	cfg.MemberMaxAttempts = 1
+	cfg.MemberRetryIntervalSeconds = 1
+	cfg.MemberAffinitySeconds = 300
+	if _, err := op.GroupUpdate(group.ID, &model.GroupUpdateRequest{RelayConfig: &cfg}, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", Forward(llm.APIFormatOpenAIChatCompletion))
+
+	// 请求 1：主节点 A 失败触发熔断并切到 B，建立 B 的亲和。
+	if resp := forwardRequest(t, engine, group.Name, false, 5*time.Second); resp.Code != http.StatusOK {
+		t.Fatalf("request 1 failed: %d %s", resp.Code, resp.Body.String())
+	}
+	// 请求 2：0 失败直达亲和节点 B，RouteSource 必须标记为 affinity。
+	if resp := forwardRequest(t, engine, group.Name, false, 5*time.Second); resp.Code != http.StatusOK {
+		t.Fatalf("request 2 failed: %d %s", resp.Code, resp.Body.String())
+	}
+
+	snap, stream := OpenRequestStream()
+	CloseRequestStream(stream)
+	if len(snap.Items) != 2 {
+		t.Fatalf("expected 2 summaries, got %d", len(snap.Items))
+	}
+	affinityReq := snap.Items[0]
+	if affinityReq.FailedAttemptCount != 0 || affinityReq.GroupMode != model.GroupModeFailover || affinityReq.RouteSource != routeSourceAffinity {
+		t.Fatalf("affinity request summary mismatch: %+v", affinityReq)
+	}
+
+	// 到期后解除亲和并触发 A 的恢复探测，RouteSource 必须标记为 probe。
+	failA = false
+	routeMu.Lock()
+	routes[group.ID].AffinityUntil = 0
+	routes[group.ID].NodeCooldowns[group.Items[0].ChannelModelID] = time.Now().UnixMilli() - 1
+	routeMu.Unlock()
+
+	if resp := forwardRequest(t, engine, group.Name, false, 5*time.Second); resp.Code != http.StatusOK {
+		t.Fatalf("request 3 probe failed: %d %s", resp.Code, resp.Body.String())
+	}
+	snap2, stream2 := OpenRequestStream()
+	CloseRequestStream(stream2)
+	probeReq := snap2.Items[0]
+	if probeReq.GroupMode != model.GroupModeFailover || probeReq.RouteSource != routeSourceProbe {
+		t.Fatalf("probe request summary mismatch: %+v", probeReq)
+	}
+	probeAttempts, ok := RequestAttempts(probeReq.RequestID)
+	if !ok || len(probeAttempts.Attempts) != 1 || !probeAttempts.Attempts[0].IsProbe || probeAttempts.Attempts[0].RouteSource != routeSourceProbe {
+		t.Fatalf("probe attempt mismatch: %+v", probeAttempts)
+	}
+
+	// 将首位渠道 A 静态禁用后，命中渠道 B 应判定为 primary 而非 failover。
+	detailA, err := op.ChannelDetailGet(chA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailA.Enabled = false
+	if _, err := op.ChannelUpdate(&detailA, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ResetRouteState(group.ID)
+	if resp := forwardRequest(t, engine, group.Name, false, 5*time.Second); resp.Code != http.StatusOK {
+		t.Fatalf("request 4 disabled-first failed: %d %s", resp.Code, resp.Body.String())
+	}
+	snap3, stream3 := OpenRequestStream()
+	CloseRequestStream(stream3)
+	if snap3.Items[0].TargetChannelName != "B" || snap3.Items[0].RouteSource != routeSourcePrimary {
+		t.Fatalf("disabled primary misclassified as failover: %+v", snap3.Items[0])
+	}
+}
+
+// TestManualModeExhaustedActionAndMidRequestModeSwitch 验证手动模式耗尽动作语义，以及请求中途切为故障转移后的逐轮溯源。
+func TestManualModeExhaustedActionAndMidRequestModeSwitch(t *testing.T) {
+	setupForwardDB(t)
+
+	manualFailed := make(chan struct{}, 1)
+	serverA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case manualFailed <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":{"message":"rate limit"}}`)
+	}))
+	defer serverA.Close()
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeForwardSuccess(w)
+	}))
+	defer serverB.Close()
+
+	chA := createForwardChannel(t, "A", serverA.URL, 1)
+	chB := createForwardChannel(t, "B", serverB.URL, 1)
+	cfg := model.DefaultGroupRelayConfig()
+	cfg.MemberMaxAttempts = 1
+	cfg.MemberRetryIntervalSeconds = 1
+	cfg.KeyCooldownSeconds = 60
+	req := &model.GroupCreateRequest{
+		Name:        "switch-mode-model",
+		Mode:        model.GroupModeManual,
+		KeyStrategy: model.GroupKeyStrategyPriority,
+		RelayConfig: cfg,
+	}
+	for _, cid := range []int{chA.ID, chB.ID} {
+		for _, c := range op.ChannelGrantCandidates() {
+			if c.ChannelID == cid {
+				req.Items = append(req.Items, model.GroupItemInput{ChannelGrantID: c.ID})
+			}
+		}
+	}
+	group, err := op.GroupCreate(req, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeID := group.Items[0].ID
+	if _, err := op.GroupUpdate(group.ID, &model.GroupUpdateRequest{ActiveItemID: &activeID}, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", Forward(llm.APIFormatOpenAIChatCompletion))
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- forwardRequest(t, engine, group.Name, false, 6*time.Second)
+	}()
+
+	select {
+	case <-manualFailed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first manual attempt")
+	}
+
+	// 等待第 1 轮失败进入退避后，将分组从手动切到故障转移，验证后续轮次改由备节点 B 完成。
+	time.Sleep(150 * time.Millisecond)
+	failoverMode := model.GroupModeFailover
+	if _, err := op.GroupUpdate(group.ID, &model.GroupUpdateRequest{Mode: &failoverMode}, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ResetRouteState(group.ID)
+
+	recorder := <-done
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("mid-request mode switch failed: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	snap, stream := OpenRequestStream()
+	CloseRequestStream(stream)
+	if len(snap.Items) != 1 {
+		t.Fatalf("expected 1 summary, got %d", len(snap.Items))
+	}
+	summary := snap.Items[0]
+	if summary.GroupMode != model.GroupModeFailover || summary.RouteSource != routeSourceFailover || summary.TargetChannelName != "B" {
+		t.Fatalf("final summary mismatch after mode switch: %+v", summary)
+	}
+
+	attemptsResp, ok := RequestAttempts(summary.RequestID)
+	if !ok || len(attemptsResp.Attempts) < 2 {
+		t.Fatalf("expected at least 2 attempts, got %+v", attemptsResp)
+	}
+	first := attemptsResp.Attempts[0]
+	last := attemptsResp.Attempts[len(attemptsResp.Attempts)-1]
+	if first.GroupMode != model.GroupModeManual || first.RouteSource != routeSourceManual || first.RouteAction != "manual_retry_backoff" {
+		t.Fatalf("first manual attempt mismatch: %+v", first)
+	}
+	if last.GroupMode != model.GroupModeFailover || last.RouteSource != routeSourceFailover || last.Status != "success" {
+		t.Fatalf("final failover attempt mismatch: %+v", last)
 	}
 }

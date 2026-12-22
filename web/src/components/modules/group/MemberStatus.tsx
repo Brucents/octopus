@@ -82,8 +82,8 @@ function renderCooldownTooltip(
             )}
             {detail?.trigger_request_id && (
                 <div className="font-mono text-[10px] opacity-75">
+                    {detail.trigger_attempt_no ? `#${detail.trigger_attempt_no} ` : ''}
                     {detail.trigger_request_id}
-                    {detail.trigger_attempt_no ? ` #${detail.trigger_attempt_no}` : ''}
                 </div>
             )}
         </div>
