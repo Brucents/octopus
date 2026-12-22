@@ -1,8 +1,15 @@
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { User, KeyRound, Lock, Eye, EyeOff, Pencil, Check, X, Loader } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
 import { Input } from '@/components/ui/input';
+import {
+    MorphingDialog,
+    MorphingDialogContainer,
+    MorphingDialogContent,
+    MorphingDialogTitle,
+    MorphingDialogTrigger,
+    useMorphingDialog,
+} from '@/components/ui/morphing-dialog';
 import { useChangeUsername, useChangePassword, useAuth } from '@/api/user';
 import { toast } from 'sonner';
 
@@ -18,6 +25,7 @@ function PasswordInput({
     placeholder: string;
     disabled: boolean;
 }) {
+    const tLogin = useTranslations('login');
     const [visible, setVisible] = useState(false);
 
     return (
@@ -32,9 +40,11 @@ function PasswordInput({
             />
             <button
                 type="button"
+                disabled={disabled}
                 onClick={() => setVisible(!visible)}
-                aria-label={placeholder}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+                aria-label={visible ? tLogin('passwordHide') : tLogin('passwordShow')}
+                title={visible ? tLogin('passwordHide') : tLogin('passwordShow')}
+                className="absolute right-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
             >
                 {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
             </button>
@@ -42,9 +52,10 @@ function PasswordInput({
     );
 }
 
-/** 修改用户名的弹出表单，成功后延迟登出 */
-function UsernameForm({ onClose }: { onClose: () => void }) {
+/** 修改用户名的弹窗表单，成功后延迟登出 */
+function UsernameDialogBody() {
     const t = useTranslations('setting');
+    const { setIsOpen } = useMorphingDialog();
     const { logout } = useAuth();
     const changeUsername = useChangeUsername();
     const [newUsername, setNewUsername] = useState('');
@@ -61,7 +72,7 @@ function UsernameForm({ onClose }: { onClose: () => void }) {
             {
                 onSuccess: () => {
                     toast.success(t('account.username.success'));
-                    onClose();
+                    setIsOpen(false);
                     setTimeout(() => logout(), 1000);
                 },
                 onError: () => toast.error(t('account.username.failed')),
@@ -70,13 +81,13 @@ function UsernameForm({ onClose }: { onClose: () => void }) {
     };
 
     return (
-        <motion.form
-            layoutId="account-username"
-            onSubmit={handleSubmit}
-            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-            className="absolute left-1/2 top-1/2 z-20 grid w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-2 rounded-3xl border border-border bg-card p-5"
-        >
+        <form onSubmit={handleSubmit} className="grid gap-3">
+            <MorphingDialogTitle className="text-base font-semibold text-card-foreground">
+                {t('account.username.label')}
+            </MorphingDialogTitle>
+
             <Input
+                autoFocus
                 type="text"
                 value={newUsername}
                 onChange={(e) => setNewUsername(e.target.value)}
@@ -88,7 +99,7 @@ function UsernameForm({ onClose }: { onClose: () => void }) {
             <div className="flex gap-2 pt-1">
                 <button
                     type="button"
-                    onClick={onClose}
+                    onClick={() => setIsOpen(false)}
                     disabled={changeUsername.isPending}
                     className="flex-1 h-9 flex items-center justify-center gap-1.5 rounded-xl bg-muted text-muted-foreground text-sm font-medium transition-all hover:bg-muted/80 active:scale-[0.98] disabled:opacity-50"
                 >
@@ -104,13 +115,14 @@ function UsernameForm({ onClose }: { onClose: () => void }) {
                     {changeUsername.isPending ? t('account.saving') : t('account.save')}
                 </button>
             </div>
-        </motion.form>
+        </form>
     );
 }
 
-/** 修改密码的弹出表单，成功后延迟登出 */
-function PasswordForm({ onClose }: { onClose: () => void }) {
+/** 修改密码的弹窗表单，成功后延迟登出 */
+function PasswordDialogBody() {
     const t = useTranslations('setting');
+    const { setIsOpen } = useMorphingDialog();
     const { logout } = useAuth();
     const changePassword = useChangePassword();
     const [oldPassword, setOldPassword] = useState('');
@@ -141,7 +153,7 @@ function PasswordForm({ onClose }: { onClose: () => void }) {
             {
                 onSuccess: () => {
                     toast.success(t('account.password.success'));
-                    onClose();
+                    setIsOpen(false);
                     setTimeout(() => logout(), 1000);
                 },
                 onError: () => toast.error(t('account.password.failed')),
@@ -150,35 +162,36 @@ function PasswordForm({ onClose }: { onClose: () => void }) {
     };
 
     return (
-        <motion.form
-            layoutId="account-password"
-            onSubmit={handleSubmit}
-            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-            className="absolute left-1/2 top-1/2 z-20 grid w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-2 rounded-3xl border border-border bg-card p-5"
-        >
-            <PasswordInput
-                value={oldPassword}
-                onChange={setOldPassword}
-                placeholder={t('account.password.oldPlaceholder')}
-                disabled={changePassword.isPending}
-            />
-            <PasswordInput
-                value={newPassword}
-                onChange={setNewPassword}
-                placeholder={t('account.password.newPlaceholder')}
-                disabled={changePassword.isPending}
-            />
-            <PasswordInput
-                value={confirmPassword}
-                onChange={setConfirmPassword}
-                placeholder={t('account.password.confirmPlaceholder')}
-                disabled={changePassword.isPending}
-            />
+        <form onSubmit={handleSubmit} className="grid gap-3">
+            <MorphingDialogTitle className="text-base font-semibold text-card-foreground">
+                {t('account.password.label')}
+            </MorphingDialogTitle>
+
+            <div className="grid gap-2">
+                <PasswordInput
+                    value={oldPassword}
+                    onChange={setOldPassword}
+                    placeholder={t('account.password.oldPlaceholder')}
+                    disabled={changePassword.isPending}
+                />
+                <PasswordInput
+                    value={newPassword}
+                    onChange={setNewPassword}
+                    placeholder={t('account.password.newPlaceholder')}
+                    disabled={changePassword.isPending}
+                />
+                <PasswordInput
+                    value={confirmPassword}
+                    onChange={setConfirmPassword}
+                    placeholder={t('account.password.confirmPlaceholder')}
+                    disabled={changePassword.isPending}
+                />
+            </div>
 
             <div className="flex gap-2 pt-1">
                 <button
                     type="button"
-                    onClick={onClose}
+                    onClick={() => setIsOpen(false)}
                     disabled={changePassword.isPending}
                     className="flex-1 h-9 flex items-center justify-center gap-1.5 rounded-xl bg-muted text-muted-foreground text-sm font-medium transition-all hover:bg-muted/80 active:scale-[0.98] disabled:opacity-50"
                 >
@@ -194,64 +207,68 @@ function PasswordForm({ onClose }: { onClose: () => void }) {
                     {changePassword.isPending ? t('account.saving') : t('account.password.change')}
                 </button>
             </div>
-        </motion.form>
+        </form>
     );
 }
 
 export function SettingAccount() {
     const t = useTranslations('setting');
-    // 当前展开的表单, 为空时仅显示两行入口
-    const [editing, setEditing] = useState<'username' | 'password' | null>(null);
 
     return (
-        <div className="rounded-3xl border border-border bg-card p-6 space-y-5 relative">
+        <div className="rounded-3xl border border-border bg-card p-6 space-y-5">
             <h2 className="text-lg font-bold text-card-foreground flex items-center gap-2">
-                <User className="h-5 w-5" />
+                <User className="h-5 w-5 shrink-0" />
                 {t('account.title')}
             </h2>
 
-            <AnimatePresence>
-                {editing === 'username' && <UsernameForm onClose={() => setEditing(null)} />}
-            </AnimatePresence>
-
-            <AnimatePresence>
-                {editing === 'password' && <PasswordForm onClose={() => setEditing(null)} />}
-            </AnimatePresence>
-
             {/* 修改用户名 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <KeyRound className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <KeyRound className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('account.username.label')}</span>
                 </div>
-                <motion.button
-                    type="button"
-                    layoutId="account-username"
-                    onClick={() => setEditing('username')}
-                    disabled={editing !== null}
-                    aria-label={t('account.username.label')}
-                    className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95 disabled:opacity-50"
-                >
-                    <Pencil className="size-4" />
-                </motion.button>
+                <MorphingDialog>
+                    <MorphingDialogTrigger
+                        aria-label={t('account.username.label')}
+                        title={t('account.username.label')}
+                        className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
+                    >
+                        <Pencil className="size-4" />
+                    </MorphingDialogTrigger>
+                    <MorphingDialogContainer>
+                        <MorphingDialogContent
+                            dismissOnClickOutside={false}
+                            className="w-[min(420px,calc(100vw-2rem))] rounded-3xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+                        >
+                            <UsernameDialogBody />
+                        </MorphingDialogContent>
+                    </MorphingDialogContainer>
+                </MorphingDialog>
             </div>
 
             {/* 修改密码 */}
             <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <Lock className="h-5 w-5 text-muted-foreground" />
+                <div className="flex items-center gap-3 min-w-0">
+                    <Lock className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('account.password.label')}</span>
                 </div>
-                <motion.button
-                    type="button"
-                    layoutId="account-password"
-                    onClick={() => setEditing('password')}
-                    disabled={editing !== null}
-                    aria-label={t('account.password.label')}
-                    className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95 disabled:opacity-50"
-                >
-                    <Pencil className="size-4" />
-                </motion.button>
+                <MorphingDialog>
+                    <MorphingDialogTrigger
+                        aria-label={t('account.password.label')}
+                        title={t('account.password.label')}
+                        className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
+                    >
+                        <Pencil className="size-4" />
+                    </MorphingDialogTrigger>
+                    <MorphingDialogContainer>
+                        <MorphingDialogContent
+                            dismissOnClickOutside={false}
+                            className="w-[min(420px,calc(100vw-2rem))] rounded-3xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+                        >
+                            <PasswordDialogBody />
+                        </MorphingDialogContent>
+                    </MorphingDialogContainer>
+                </MorphingDialog>
             </div>
         </div>
     );

@@ -144,12 +144,21 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border">
-                <div className="flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-3 py-2">
-                    <IconButton onClick={() => toggleModels(visibleModels, !allExpanded)} disabled={!visibleModels.length} className="size-5" tip={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')} aria-label={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')}>
-                        {allExpanded ? <ChevronsDownUp className="size-3.5" /> : <ChevronsUpDown className="size-3.5" />}
-                    </IconButton>
-                    <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">chat / response / message</span>
-                    <GrantCells state={state} setState={setState} models={visibleModels} locked={state.protocols !== 0} remove={() => setState((prev) => ({ ...prev, models: [], modelProtocols: new Map(), grants: new Set() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
+                <div className="flex shrink-0 flex-col border-b border-border bg-muted/30 px-3 py-1.5">
+                    <div className="flex items-center gap-1">
+                        <span className="flex-1" />
+                        <span title="OpenAI Chat" className="w-7 text-center text-[10px] font-medium text-muted-foreground">Chat</span>
+                        <span title="OpenAI Responses" className="w-7 text-center text-[10px] font-medium text-muted-foreground">Resp</span>
+                        <span title="Anthropic Messages" className="w-7 text-center text-[10px] font-medium text-muted-foreground">Msg</span>
+                        <span className="w-7" />
+                    </div>
+                    <div className="flex items-center gap-1 pt-0.5">
+                        <IconButton onClick={() => toggleModels(visibleModels, !allExpanded)} disabled={!visibleModels.length} className="size-5" tip={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')} aria-label={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')}>
+                            {allExpanded ? <ChevronsDownUp className="size-3.5" /> : <ChevronsUpDown className="size-3.5" />}
+                        </IconButton>
+                        <span className="ml-auto" />
+                        <GrantCells state={state} setState={setState} models={visibleModels} locked={state.protocols !== 0} remove={() => setState((prev) => ({ ...prev, models: [], modelProtocols: new Map(), grants: new Set() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
+                    </div>
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                     {visibleModels.length === 0 ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t(state.models.length ? 'modelNoMatches' : 'modelNoSelected')}</p> : visibleModels.map((modelName) => {
@@ -176,17 +185,17 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                                 </div>
                                 {isOpen && (
                                     <div className="border-t border-border/60 bg-muted/20">
-                                        <div className="grid grid-cols-1 gap-1.5 px-4 py-2 sm:grid-cols-2">
-                                            <div className="flex h-8 w-fit shrink-0 items-center gap-0.5 rounded-xl bg-muted/50 p-0.5 text-[11px] tabular-nums">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+                                            <div className="flex h-8 w-fit max-w-full shrink-0 items-center gap-0.5 overflow-x-auto rounded-xl bg-muted/50 p-0.5 text-[11px] tabular-nums">
                                                 {(['granted', 'ungranted', 'all'] as const).map((mode) => (
-                                                    <button key={mode} type="button" aria-pressed={filter.mode === mode} onClick={() => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, mode } }))} className={'h-7 rounded-lg px-2.5 transition-colors ' + (filter.mode === mode ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground')}>
+                                                    <button key={mode} type="button" aria-pressed={filter.mode === mode} onClick={() => setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, mode } }))} className={'h-7 whitespace-nowrap rounded-lg px-2.5 transition-colors ' + (filter.mode === mode ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground')}>
                                                         {t(mode === 'granted' ? 'grantFilterGranted' : mode === 'ungranted' ? 'grantFilterUngranted' : 'grantFilterAll', { count: mode === 'granted' ? granted : mode === 'ungranted' ? keyNames.length - granted : keyNames.length })}
                                                     </button>
                                                 ))}
                                             </div>
                                             {keySearchOpen.has(modelName)
                                                 ? (
-                                                    <div className="relative min-w-0 flex-1">
+                                                    <div className="relative min-w-36 flex-1">
                                                         <Search className="pointer-events-none absolute left-3 top-2.5 size-3.5 text-muted-foreground" />
                                                         <Input
                                                             autoFocus
@@ -202,6 +211,8 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
                                                             }}
                                                             onKeyDown={(event) => {
                                                                 if (event.key !== 'Escape') return;
+                                                                event.preventDefault();
+                                                                event.stopPropagation();
                                                                 setKeyFilters((prev) => ({ ...prev, [modelName]: { ...filter, search: '' } }));
                                                                 setKeySearchOpen((prev) => {
                                                                     const next = new Set(prev);

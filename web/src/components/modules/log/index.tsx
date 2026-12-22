@@ -66,7 +66,7 @@ export function Log() {
 
                 {view === 'requests' && (
                     <>
-                        <div className="flex items-center gap-1 rounded-xl border border-border bg-card p-1">
+                        <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1">
                             <Button type="button" size="xs" variant={filter === 'all' ? 'secondary' : 'ghost'} onClick={() => setFilter('all')} className="rounded-lg text-xs">
                                 {t('filters.all')} ({logs.length})
                             </Button>
@@ -80,7 +80,7 @@ export function Log() {
                                 {t('filters.active')}
                             </Button>
                         </div>
-                        <div className="relative flex-1 min-w-44 max-w-xs ml-auto">
+                        <div className="relative w-full sm:ml-auto sm:w-auto sm:min-w-44 sm:max-w-xs sm:flex-1">
                             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                             <Input
                                 value={search}

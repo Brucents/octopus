@@ -173,7 +173,7 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
             <MorphingDialogContainer>
                 <MorphingDialogContent
                     dismissOnClickOutside={!openInEditing}
-                    className="relative w-full md:max-w-[48rem] h-fit bg-card text-card-foreground p-4 rounded-3xl overflow-hidden"
+                    className="relative w-[min(calc(100vw-2rem),48rem)] h-fit bg-card text-card-foreground p-4 rounded-3xl overflow-hidden"
                 >
                     {/* 高度固定在外层, 与表单自带的高度取同一值: 切换时两者同高, 弹窗才不会随内容缩放。
                         两个视图绝对定位重叠, 退场与入场同时进行: 串行会在两段动画之间留出谁都不在的空档。
@@ -202,7 +202,7 @@ export function Card({ channel }: { channel: ChannelStatsFormatted }) {
                                     animate={{ opacity: 1, x: 0 }}
                                     exit={{ opacity: 0, x: -20, pointerEvents: 'none' }}
                                     transition={{ type: 'spring', stiffness: 500, damping: 40 }}
-                                    className="absolute inset-0 overflow-y-auto overscroll-contain"
+                                    className="absolute inset-0 overflow-hidden"
                                 >
                                     <ChannelStats
                                         channel={channel}

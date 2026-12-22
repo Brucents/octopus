@@ -428,8 +428,8 @@ export function GroupEditor({
         <form onSubmit={handleSubmit} className="flex flex-col h-full min-h-0 ">
             <div className="flex-1 min-h-0 overflow-hidden px-1">
                 <FieldGroup className="gap-3 flex flex-col min-h-0 h-full">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <Field>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3">
+                        <Field className="col-span-2 sm:col-span-1">
                             <FieldLabel htmlFor="group-name">{t('form.name')}</FieldLabel>
                             <Input
                                 id="group-name"
@@ -495,8 +495,8 @@ export function GroupEditor({
                             </FieldError>
                         )}
 
-                        <TabsContent value="members" className="min-h-0 overflow-hidden">
-                            <div inert={!previewReady} className="grid h-full min-h-0 grid-cols-1 grid-rows-2 gap-3 md:grid-cols-2 md:grid-rows-1 md:gap-4 inert:opacity-60">
+                        <TabsContent value="members" className="min-h-0 overflow-y-auto md:overflow-hidden">
+                            <div inert={!previewReady} className="grid min-h-0 grid-cols-1 gap-3 md:h-full md:grid-cols-2 md:grid-rows-1 md:gap-4 [&>*]:min-h-44 md:[&>*]:min-h-0 inert:opacity-60">
                                 <ModelPickerSection
                                     grantMembers={grantMembers}
                                     selectedKeys={selectedKeys}

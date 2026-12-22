@@ -59,6 +59,7 @@ export function ChannelStats({ channel, onEdit }: {
 }) {
     const t = useTranslations('channel.stats');
     const tCommon = useTranslations('common');
+    const tToolbar = useTranslations('toolbar');
     const { setIsOpen } = useMorphingDialog();
     const deleteChannel = useDeleteChannel();
     const [modelSort, setModelSort] = useState<ModelSortKey>('cost');
@@ -209,77 +210,106 @@ export function ChannelStats({ channel, onEdit }: {
         link.click();
     };
 
+    useEffect(() => {
+        if (!preview) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                setPreview(null);
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown, true);
+        return () => document.removeEventListener('keydown', handleKeyDown, true);
+    }, [preview]);
+
     return (
-        // 撑满弹窗给定的高度, 两列各自拉伸填满; 内容更高时(窄屏堆成一列)继续增长, 由外层滚动。
-        // 高度不能写成 @2xl/stats:h-full: 容器查询只能由祖先容器回答, 这里自己声明了 @container/stats, 查不到自己。
-        // min-h-full 在分享用的屏外容器里取不到确定高度, 退化为 0, 不影响分享图。
-        <div ref={contentRef} className="@container/stats cursor-default flex min-h-full flex-col">
-            <div className="grid flex-1 gap-4 @2xl/stats:grid-cols-[minmax(0,260px)_minmax(0,1fr)]">
-                {/* 左列: 渠道汇总 */}
-                <section className="flex min-h-0 flex-col gap-2">
-                    {/* min-h-6 由最高的子元素(size-6 图标按钮)决定, 不锁死上限;
-                        与右列表头取同一下限, 两列的卡片顶边才对齐。 */}
-                    <div className="flex min-h-6 items-center gap-1">
-                        <h3 className={`truncate text-xs font-semibold tracking-wider text-muted-foreground ${isNameHidden ? 'select-none blur-[3px]' : ''}`}>
-                            {channel.channel_name}
-                        </h3>
-                        <div data-share-exclude className="flex shrink-0 items-center">
-                            <button
-                                type="button"
-                                onClick={() => setIsNameHidden(!isNameHidden)}
-                                aria-pressed={isNameHidden}
-                                className="flex size-6 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground disabled:opacity-50"
-                            >
-                                {isNameHidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                            </button>
-                            <button type="button" onClick={handleShare} disabled={isSharing} className="flex size-6 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground disabled:opacity-50">
-                                <Share2 className="size-3.5" />
-                            </button>
-                            {isConfirmingDelete ? (
-                                <>
+        // 外层非滚动承载分享预览遮罩；内层滚动容器承载统计正文，避免窄屏滚动后预览错位。
+        <div className="relative h-full">
+            <div className="h-full overflow-y-auto overscroll-contain">
+                <div ref={contentRef} className="@container/stats cursor-default flex min-h-full flex-col">
+                    <div className="grid flex-1 gap-4 @2xl/stats:grid-cols-[minmax(0,260px)_minmax(0,1fr)]">
+                        {/* 左列: 渠道汇总 */}
+                        <section className="flex min-h-0 flex-col gap-2">
+                            <div className="flex min-h-6 items-center gap-1">
+                                <h3 className={`min-w-0 flex-1 truncate text-xs font-semibold tracking-wider text-muted-foreground ${isNameHidden ? 'select-none blur-[3px]' : ''}`}>
+                                    {channel.channel_name}
+                                </h3>
+                                <div data-share-exclude className="flex shrink-0 items-center gap-0.5">
                                     <button
                                         type="button"
-                                        onClick={() => setIsConfirmingDelete(false)}
-                                        aria-label={t('cancel')}
-                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground"
+                                        onClick={() => setIsNameHidden(!isNameHidden)}
+                                        aria-pressed={isNameHidden}
+                                        aria-label={tToolbar('hideChannelName')}
+                                        title={tToolbar('hideChannelName')}
+                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                                    >
+                                        {isNameHidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleShare}
+                                        disabled={isSharing}
+                                        aria-label={tToolbar('share')}
+                                        title={tToolbar('share')}
+                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                                    >
+                                        <Share2 className="size-3.5" />
+                                    </button>
+                                    {isConfirmingDelete ? (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsConfirmingDelete(false)}
+                                                aria-label={t('cancel')}
+                                                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground"
+                                            >
+                                                <X className="size-3.5" />
+                                            </button>
+                                            {/* 删除成功后该渠道已不存在, 连带关掉弹窗 */}
+                                            <button
+                                                type="button"
+                                                onClick={() => deleteChannel.mutate(channel.channel_id, {
+                                                    onSuccess: () => setIsOpen(false),
+                                                })}
+                                                disabled={deleteChannel.isPending}
+                                                aria-label={t('confirmDelete')}
+                                                className="flex size-6 items-center justify-center rounded-md text-destructive-text transition-colors hover:text-destructive-text/70 disabled:opacity-50"
+                                            >
+                                                <Check className="size-3.5" />
+                                            </button>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={onEdit}
+                                                aria-label={t('edit')}
+                                                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground"
+                                            >
+                                                <Pencil className="size-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsConfirmingDelete(true)}
+                                                aria-label={t('delete')}
+                                                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-destructive-text"
+                                            >
+                                                <Trash2 className="size-3.5" />
+                                            </button>
+                                        </>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsOpen(false)}
+                                        aria-label={tCommon('close')}
+                                        title={tCommon('close')}
+                                        className="ml-0.5 flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground"
                                     >
                                         <X className="size-3.5" />
                                     </button>
-                                    {/* 删除成功后该渠道已不存在, 连带关掉弹窗 */}
-                                    <button
-                                        type="button"
-                                        onClick={() => deleteChannel.mutate(channel.channel_id, {
-                                            onSuccess: () => setIsOpen(false),
-                                        })}
-                                        disabled={deleteChannel.isPending}
-                                        aria-label={t('confirmDelete')}
-                                        className="flex size-6 items-center justify-center rounded-md text-destructive-text transition-colors hover:text-destructive-text/70 disabled:opacity-50"
-                                    >
-                                        <Check className="size-3.5" />
-                                    </button>
-                                </>
-                            ) : (
-                                <>
-                                    <button
-                                        type="button"
-                                        onClick={onEdit}
-                                        aria-label={t('edit')}
-                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground"
-                                    >
-                                        <Pencil className="size-3.5" />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsConfirmingDelete(true)}
-                                        aria-label={t('delete')}
-                                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-destructive-text"
-                                    >
-                                        <Trash2 className="size-3.5" />
-                                    </button>
-                                </>
-                            )}
-                        </div>
-                    </div>
+                                </div>
+                            </div>
                     {/* 宽屏下四项各占四分之一列高: 行数与 summary 的项数一致, 等分由 grid-rows-4 表达。 */}
                     <dl className="grid grid-cols-2 gap-2 @md/stats:grid-cols-4 @2xl/stats:flex-1 @2xl/stats:grid-cols-1 @2xl/stats:grid-rows-4">
                         {summary.map(({ icon, label, value, sub }) => (
@@ -324,7 +354,7 @@ export function ChannelStats({ channel, onEdit }: {
                                         aria-pressed={modelSort === key}
                                         className={`transition-colors ${modelSort === key
                                             ? 'font-medium text-foreground'
-                                            : 'text-muted-foreground/50 hover:text-muted-foreground'}`}
+                                            : 'text-muted-foreground hover:text-foreground'}`}
                                     >
                                         {label}
                                     </button>
@@ -347,11 +377,11 @@ export function ChannelStats({ channel, onEdit }: {
                                 {t('noModels')}
                             </div>
                         ) : (
-                            <ul className="grid gap-2 @2xl/stats:flex-1 @2xl/stats:grid-rows-5">
+                            <ul className="@container/models grid gap-2 @2xl/stats:flex-1 @2xl/stats:grid-rows-5">
                                 {modelStats.slice(0, 5).map((model) => (
                                     <li
                                         key={model.id}
-                                        className="grid gap-2 rounded-2xl border bg-card p-3 @md/stats:grid-cols-[minmax(0,1fr)_auto] @md/stats:items-center @md/stats:gap-4"
+                                        className="grid gap-2 rounded-2xl border bg-card p-3 @md/models:grid-cols-[minmax(0,1fr)_auto] @md/models:items-center @md/models:gap-4"
                                     >
                                         <div className="min-w-0 space-y-1.5">
                                             <span className="block truncate text-sm font-medium text-card-foreground">{model.name}</span>
@@ -365,20 +395,20 @@ export function ChannelStats({ channel, onEdit }: {
                                             </div>
                                         </div>
 
-                                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs tabular-nums @md/stats:w-64 @md/stats:grid-cols-4 @md/stats:gap-x-2">
-                                            <div className="flex items-center gap-1">
+                                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs tabular-nums @lg/models:grid-cols-4 @lg/models:gap-x-3">
+                                            <div className="flex items-center gap-1 whitespace-nowrap">
                                                 <MessageSquare className="size-3.5 shrink-0 text-chart-1" />
                                                 <MetricValue metric={model.count} />
                                             </div>
-                                            <div className="flex items-center gap-1">
+                                            <div className="flex items-center gap-1 whitespace-nowrap">
                                                 <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
                                                 <span>{model.rate.toFixed(0)}%</span>
                                             </div>
-                                            <div className="flex items-center gap-1">
+                                            <div className="flex items-center gap-1 whitespace-nowrap">
                                                 <FileText className="size-3.5 shrink-0 text-chart-3" />
                                                 <MetricValue metric={model.tokens} />
                                             </div>
-                                            <div className="flex items-center gap-1">
+                                            <div className="flex items-center gap-1 whitespace-nowrap">
                                                 <DollarSign className="size-3.5 shrink-0 text-chart-5" />
                                                 <MetricValue metric={model.cost} />
                                             </div>
@@ -390,23 +420,45 @@ export function ChannelStats({ channel, onEdit }: {
                     </div>
                 </section>
             </div>
+                </div>
+            </div>
 
-            {/* 分享图预览: 覆盖整张弹窗卡片 */}
+            {/* 分享图预览: 锚定在非滚动外层，覆盖整张弹窗卡片 */}
             {preview && (
                 <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 rounded-3xl bg-card/95 p-4 backdrop-blur-sm">
-                    <img
-                        src={preview.url}
-                        alt=""
-                        className="max-h-[70vh] min-h-0 w-auto max-w-full rounded-2xl border border-border object-contain"
-                    />
+                    <div className="flex min-h-0 flex-1 w-full items-center justify-center">
+                        <img
+                            src={preview.url}
+                            alt=""
+                            className="max-h-full max-w-full rounded-2xl border border-border object-contain"
+                        />
+                    </div>
                     <div className="flex shrink-0 items-center gap-2">
-                        <button type="button" onClick={handleCopyImage} className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground active:scale-95">
+                        <button
+                            type="button"
+                            onClick={handleCopyImage}
+                            aria-label={tCommon('copy.label')}
+                            title={tCommon('copy.label')}
+                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
+                        >
                             <Copy className="size-4" />
                         </button>
-                        <button type="button" onClick={handleDownloadImage} className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground active:scale-95">
+                        <button
+                            type="button"
+                            onClick={handleDownloadImage}
+                            aria-label={tToolbar('share')}
+                            title={tToolbar('share')}
+                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
+                        >
                             <Download className="size-4" />
                         </button>
-                        <button type="button" onClick={() => setPreview(null)} className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground active:scale-95">
+                        <button
+                            type="button"
+                            onClick={() => setPreview(null)}
+                            aria-label={tCommon('close')}
+                            title={tCommon('close')}
+                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
+                        >
                             <X className="size-4" />
                         </button>
                     </div>
@@ -531,12 +583,21 @@ function ChannelKeyHealthList({ keys, loading, error, retry }: {
                             <Badge variant="outline" className={'px-1.5 py-0 text-[10px] tabular-nums ' + badgeClass}>
                                 {status === 'cooling' ? t('keyCooling', { seconds: Math.max(0, Math.ceil((key.cooldown_until - now) / 1000)) }) : t(status === 'invalid' ? 'keyInvalid' : status === 'disabled' ? 'keyDisabled' : 'keyOk')}
                             </Badge>
-                            <span className="w-10 shrink-0">
-                                {abnormal && <Button type="button" variant="ghost" disabled={resetHealth.isPending} aria-label={t('keyRestoreNamed', { name: key.name })} onClick={() => resetHealth.mutate(key.id, {
-                                    onSuccess: () => toast.success(t('keyRestored', { name: key.name })),
-                                    onError: (failure) => toast.error(t('keyRestoreFailed'), { description: failure.message }),
-                                })} className="h-7 rounded-lg px-1.5 text-[11px] text-primary">{t('keyRestore')}</Button>}
-                            </span>
+                            {abnormal && (
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    disabled={resetHealth.isPending}
+                                    aria-label={t('keyRestoreNamed', { name: key.name })}
+                                    onClick={() => resetHealth.mutate(key.id, {
+                                        onSuccess: () => toast.success(t('keyRestored', { name: key.name })),
+                                        onError: (failure) => toast.error(t('keyRestoreFailed'), { description: failure.message }),
+                                    })}
+                                    className="h-7 shrink-0 rounded-lg px-2 text-[11px] text-primary"
+                                >
+                                    {t('keyRestore')}
+                                </Button>
+                            )}
                         </div>
                     );
                 })}

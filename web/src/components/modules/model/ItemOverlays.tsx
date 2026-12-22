@@ -27,27 +27,27 @@ export function ModelDeleteOverlay({
     return (
         <motion.div
             layoutId={layoutId}
-            className="absolute inset-0 flex items-center justify-center gap-3 bg-destructive p-4 rounded-2xl"
+            className="absolute inset-0 flex items-center justify-center gap-3 bg-destructive p-4 rounded-3xl"
             transition={{ type: 'spring', stiffness: 400, damping: 30 }}
         >
             <button
                 type="button"
                 onClick={onCancel}
-                className="h-9 px-4 flex items-center justify-center gap-1.5 rounded-xl bg-destructive-foreground/20 text-destructive-foreground text-sm font-medium transition-all hover:bg-destructive-foreground/30 active:scale-[0.98]"
+                className="h-9 px-4 whitespace-nowrap flex items-center justify-center gap-1.5 rounded-xl bg-destructive-foreground/20 text-destructive-foreground text-sm font-medium transition-all hover:bg-destructive-foreground/30 active:scale-[0.98]"
             >
-                <X className="size-4" />
+                <X className="size-4 shrink-0" />
                 {t('cancel')}
             </button>
             <button
                 type="button"
                 onClick={onConfirm}
                 disabled={isPending}
-                className="h-9 px-4 flex items-center justify-center gap-1.5 rounded-xl bg-destructive-foreground text-destructive text-sm font-medium transition-all hover:bg-destructive-foreground/90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+                className="h-9 px-4 whitespace-nowrap flex items-center justify-center gap-1.5 rounded-xl bg-destructive-foreground text-destructive text-sm font-medium transition-all hover:bg-destructive-foreground/90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
             >
                 {isPending ? (
-                    <Loader className="size-4 animate-spin" />
+                    <Loader className="size-4 shrink-0 animate-spin" />
                 ) : (
-                    <Trash2 className="size-4" />
+                    <Trash2 className="size-4 shrink-0" />
                 )}
                 {isPending ? t('deleting') : t('confirmDelete')}
             </button>
@@ -59,7 +59,6 @@ type ModelEditOverlayProps = {
     layoutId: string;
     onHeightChange?: (height: number) => void;
     modelName: string;
-    brandColor: string;
     editValues: EditValues;
     isPending: boolean;
     onChange: (next: EditValues) => void;
@@ -71,7 +70,6 @@ export function ModelEditOverlay({
     layoutId,
     onHeightChange,
     modelName,
-    brandColor,
     editValues,
     isPending,
     onChange,
@@ -80,14 +78,21 @@ export function ModelEditOverlay({
 }: ModelEditOverlayProps) {
     const t = useTranslations('model.overlay');
     return (
-        <motion.div
+        <motion.form
+            role="dialog"
+            aria-modal="true"
+            aria-label={modelName}
             layoutId={layoutId}
             ref={(node) => {
                 if (node && onHeightChange) {
                     onHeightChange(node.offsetHeight);
                 }
             }}
-            className="flex flex-col bg-card p-5 rounded-3xl border border-border"
+            onSubmit={(event) => {
+                event.preventDefault();
+                if (!isPending) onSave();
+            }}
+            className="flex flex-col bg-card p-5 rounded-3xl border border-border shadow-xl"
             transition={{ type: 'spring', stiffness: 400, damping: 30 }}
         >
             <h3 className="text-sm font-semibold text-card-foreground line-clamp-1 mb-3">
@@ -98,6 +103,7 @@ export function ModelEditOverlay({
                 <label className="grid gap-1 text-xs text-muted-foreground">
                     {t('input')}
                     <Input
+                        autoFocus
                         type="number"
                         step="any"
                         value={editValues.input}
@@ -142,22 +148,20 @@ export function ModelEditOverlay({
                     type="button"
                     onClick={onCancel}
                     disabled={isPending}
-                    className="flex-1 h-9 flex items-center justify-center gap-1.5 rounded-xl bg-muted text-muted-foreground text-sm font-medium transition-all hover:bg-muted/80 active:scale-[0.98] disabled:opacity-50"
+                    className="flex-1 h-9 whitespace-nowrap flex items-center justify-center gap-1.5 rounded-xl bg-muted text-muted-foreground text-sm font-medium transition-all hover:bg-muted/80 active:scale-[0.98] disabled:opacity-50"
                 >
-                    <X className="size-4" />
+                    <X className="size-4 shrink-0" />
                     {t('cancel')}
                 </button>
                 <button
-                    type="button"
-                    onClick={onSave}
+                    type="submit"
                     disabled={isPending}
-                    className="flex-1 h-9 flex items-center justify-center gap-1.5 rounded-xl text-sm font-medium transition-all active:scale-[0.98] disabled:opacity-50"
-                    style={{ backgroundColor: brandColor, color: '#fff' }}
+                    className="flex-1 h-9 whitespace-nowrap flex items-center justify-center gap-1.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium transition-all hover:bg-primary/90 active:scale-[0.98] disabled:opacity-50"
                 >
-                    {isPending ? <Loader className="size-4 animate-spin" /> : <Check className="size-4" />}
+                    {isPending ? <Loader className="size-4 shrink-0 animate-spin" /> : <Check className="size-4 shrink-0" />}
                     {t('save')}
                 </button>
             </div>
-        </motion.div>
+        </motion.form>
     );
 }

@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
 import { useTranslations } from 'use-intl';
@@ -18,8 +18,10 @@ export function Activity() {
     const t = useTranslations('home.activity');
     const tCommon = useTranslations('common');
     const scrollRef = useRef<HTMLDivElement>(null); // 横向滚动容器, 用于贴右和判断两端。
+    const tooltipRef = useRef<HTMLDivElement>(null);
     // 悬浮提示的内容与位置; 关闭时先转为不可见再移除, 以走完淡出过渡。
     const [tooltip, setTooltip] = useState<ActivityDay & { x: number; y: number; visible: boolean } | null>(null);
+    const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
     const [edges, setEdges] = useState({ atStart: true, atEnd: true }); // 横向滚动是否已抵达两端。
 
     // 自本周向前推 53 周的周日起逐日铺满 54 列; 今天之后的日期为 null, 只占位不渲染格子。
@@ -39,26 +41,61 @@ export function Activity() {
     }, [stats]);
 
     // 记录横向滚动是否已抵达两端, 供遮罩判断淡化哪一侧。
-    const checkScroll = () => {
+    const checkScroll = useCallback(() => {
         const node = scrollRef.current;
         if (!node) return;
         setEdges({
             atStart: node.scrollLeft <= 1,
             atEnd: Math.abs(node.scrollWidth - node.clientWidth - node.scrollLeft) <= 1,
         });
-    };
+    }, []);
 
-    // 默认停在最右侧, 露出最近的日期; 窗口尺寸变化后重新贴右。
-    // 赋值 scrollLeft 会触发 scroll 事件, 边缘状态由 onScroll 更新, 此处无需重复计算。
+    // 默认停在最右侧, 露出最近的日期; 窗口尺寸变化后重新贴右并同步刷新边缘遮罩。
     useLayoutEffect(() => {
         const scrollToRight = () => {
             if (!scrollRef.current) return;
             scrollRef.current.scrollLeft = scrollRef.current.scrollWidth;
+            checkScroll();
         };
         scrollToRight();
         window.addEventListener('resize', scrollToRight);
         return () => window.removeEventListener('resize', scrollToRight);
-    }, [days]);
+    }, [days, checkScroll]);
+
+    // 根据实际渲染尺寸将热力图提示钳制在视口安全区内，避免窄屏溢出。
+    useLayoutEffect(() => {
+        if (!tooltip || !tooltipRef.current) return;
+        const rect = tooltipRef.current.getBoundingClientRect();
+        const margin = 8;
+        const left = Math.min(
+            Math.max(tooltip.x - rect.width / 2, margin),
+            Math.max(margin, window.innerWidth - rect.width - margin),
+        );
+        const preferAbove = tooltip.y - rect.height - 10 >= margin;
+        const rawTop = preferAbove ? tooltip.y - rect.height - 10 : tooltip.y + 18;
+        const top = Math.min(
+            Math.max(rawTop, margin),
+            Math.max(margin, window.innerHeight - rect.height - margin),
+        );
+        setTooltipPos({ left, top });
+    }, [tooltip]);
+
+    // 滚动或点击外部时收起热力图提示（避免移动端点击打开后滞留屏幕）。
+    useEffect(() => {
+        if (!tooltip?.visible) return;
+        const hide = () => setTooltip((prev) => (prev ? { ...prev, visible: false } : null));
+        const handlePointerDown = (event: PointerEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (target && scrollRef.current?.contains(target) && target.dataset.index !== undefined) return;
+            hide();
+        };
+        window.addEventListener('scroll', hide, true);
+        window.addEventListener('pointerdown', handlePointerDown);
+        return () => {
+            window.removeEventListener('scroll', hide, true);
+            window.removeEventListener('pointerdown', handlePointerDown);
+        };
+    }, [tooltip?.visible]);
 
     // 网格与悬浮状态无关: 悬浮会重渲染本组件, 但不应重建这 378 个节点。
     // 格子也不各自挂监听, 由网格统一委托, data-index 即回查 days 的下标。
@@ -71,6 +108,14 @@ export function Activity() {
                 gridAutoFlow: 'column',
             }}
             onMouseOver={(event) => {
+                const target = event.target as HTMLElement;
+                const index = target.dataset.index;
+                const day = index === undefined ? null : days[Number(index)];
+                if (!day) return;
+                const rect = target.getBoundingClientRect();
+                setTooltip({ ...day, x: rect.left + rect.width / 2, y: rect.top, visible: true });
+            }}
+            onClick={(event) => {
                 const target = event.target as HTMLElement;
                 const index = target.dataset.index;
                 const day = index === undefined ? null : days[Number(index)];
@@ -133,7 +178,10 @@ export function Activity() {
         <div className="rounded-3xl bg-card border-border border text-card-foreground">
             <div
                 ref={scrollRef}
-                onScroll={checkScroll}
+                onScroll={() => {
+                    checkScroll();
+                    setTooltip((prev) => (prev ? { ...prev, visible: false } : null));
+                }}
                 onMouseLeave={() => setTooltip((prev) => prev && { ...prev, visible: false })}
                 className="overflow-x-auto p-4"
                 style={{ maskImage, WebkitMaskImage: maskImage }}
@@ -143,12 +191,11 @@ export function Activity() {
 
             {tooltip && createPortal(
                 <div
-                    className={`fixed z-50 w-fit min-w-max text-sm bg-background text-foreground border rounded-3xl p-3 transition-opacity duration-500 pointer-events-none ${tooltip.visible ? 'opacity-100' : 'opacity-0'}`}
+                    ref={tooltipRef}
+                    className={`fixed z-50 w-fit max-w-[calc(100vw-1rem)] text-sm bg-background text-foreground border rounded-3xl p-3 shadow-lg transition-opacity duration-200 pointer-events-none ${tooltip.visible && tooltipPos ? 'opacity-100' : 'opacity-0'}`}
                     style={{
-                        left: tooltip.x,
-                        top: tooltip.y,
-                        // 贴视口边缘时翻转方向, 避免提示溢出屏幕。
-                        transform: `translate(${tooltip.x < 200 ? '10%' : tooltip.x > window.innerWidth - 200 ? '-110%' : '-50%'}, ${tooltip.y < window.innerHeight / 2 ? '15%' : '-105%'})`,
+                        left: tooltipPos?.left ?? 8,
+                        top: tooltipPos?.top ?? 8,
                     }}
                 >
                     <div className="space-y-2">

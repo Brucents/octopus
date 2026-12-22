@@ -33,6 +33,7 @@ export function FormKeys({ state, setState, probe }: {
         clearQueueProgress,
     } = probe;
     const [editing, setEditing] = useState<string | null>(null);
+    const [creatingDraft, setCreatingDraft] = useState<{ name: string; key: string } | null>(null);
     const [draft, setDraft] = useState({ name: '', key: '' });
     const [search, setSearch] = useState('');
     const [selected, setSelected] = useState(new Set<string>());
@@ -63,7 +64,7 @@ export function FormKeys({ state, setState, probe }: {
         const name = draft.name.trim();
         const keyValue = draft.key.trim();
         const original = state.keys.find((key) => key.name === previous);
-        if (!original || !name || state.keys.some((key) => key.name !== previous && key.name === name)) return;
+        if (!original || !name || !keyValue || state.keys.some((key) => key.name !== previous && key.name === name)) return;
         const updatedKey = { ...original, name, key: keyValue };
         if (original.key !== keyValue) {
             removeProbeKeys([previous]);
@@ -95,6 +96,22 @@ export function FormKeys({ state, setState, probe }: {
         }
     };
 
+    const commitCreate = () => {
+        if (!creatingDraft) return;
+        const name = creatingDraft.name.trim();
+        const keyValue = creatingDraft.key.trim();
+        if (!name || !keyValue || state.keys.some((key) => key.name === name)) return;
+        const newKey = { id: 0, name, key: keyValue, enabled: true };
+        setState((prev) => {
+            if (prev.keys.some((key) => key.name === name)) return prev;
+            return { ...prev, keys: [...prev.keys, newKey] };
+        });
+        setCreatingDraft(null);
+        if (state.base_url.trim()) {
+            enqueueKeys([newKey]);
+        }
+    };
+
     const remove = (names: string[]) => {
         const removed = new Set(names);
         removeProbeKeys(names);
@@ -117,10 +134,9 @@ export function FormKeys({ state, setState, probe }: {
         let n = state.keys.length + 1;
         while (state.keys.some((key) => key.name === 'key-' + n)) n++;
         const name = 'key-' + n;
-        setState((prev) => ({ ...prev, keys: [...prev.keys, { id: 0, name, key: '', enabled: true }] }));
-        setDraft({ name, key: '' });
+        setCreatingDraft({ name, key: '' });
+        setEditing(null);
         setSearch('');
-        setEditing(name);
         setImporting(false);
     };
 
@@ -162,7 +178,7 @@ export function FormKeys({ state, setState, probe }: {
                             <RefreshCw className="size-4" />
                         </IconButton>
                     )}
-                    <IconButton onClick={() => { setImporting(!importing); setEditing(null); }} className={'size-8' + (importing ? ' text-primary hover:text-primary' : '')} tip={t('batchImport')} aria-pressed={importing} aria-label={t('batchImport')}>
+                    <IconButton onClick={() => { setImporting(!importing); setEditing(null); setCreatingDraft(null); }} className={'size-8' + (importing ? ' text-primary hover:text-primary' : '')} tip={t('batchImport')} aria-pressed={importing} aria-label={t('batchImport')}>
                         <Upload className="size-4" />
                     </IconButton>
                     <IconButton onClick={add} className="size-8" tip={t('keyAdd')} aria-label={t('keyAdd')}><Plus className="size-4" /></IconButton>
@@ -231,7 +247,42 @@ export function FormKeys({ state, setState, probe }: {
                         </div>
                     )}
                     <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain">
-                        {visibleKeys.length === 0 && <p className="py-6 text-center text-xs text-muted-foreground">{t(state.keys.length ? 'keyNoMatches' : 'keysRequiredFirst')}</p>}
+                        {creatingDraft && (() => {
+                            const invalidNewName = !creatingDraft.name.trim() || state.keys.some((key) => key.name === creatingDraft.name.trim());
+                            const invalidNewKey = !creatingDraft.key.trim();
+                            return (
+                                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-muted/20 p-2">
+                                    <Input
+                                        autoFocus
+                                        value={creatingDraft.name}
+                                        onChange={(event) => setCreatingDraft({ ...creatingDraft, name: event.target.value })}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Enter') { event.preventDefault(); commitCreate(); }
+                                            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setCreatingDraft(null); }
+                                        }}
+                                        placeholder={t('keyName')}
+                                        aria-label={t('keyName')}
+                                        aria-invalid={invalidNewName}
+                                        className="h-8 w-28 rounded-lg text-xs"
+                                    />
+                                    <Input
+                                        value={creatingDraft.key}
+                                        onChange={(event) => setCreatingDraft({ ...creatingDraft, key: event.target.value })}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Enter') { event.preventDefault(); commitCreate(); }
+                                            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setCreatingDraft(null); }
+                                        }}
+                                        placeholder={t('apiKey')}
+                                        aria-label={t('apiKey')}
+                                        aria-invalid={invalidNewKey}
+                                        className="h-8 min-w-28 flex-1 rounded-lg font-mono text-xs"
+                                    />
+                                    <IconButton onClick={commitCreate} disabled={invalidNewName || invalidNewKey} className="size-7" tip={t('save')} aria-label={t('save')}><Check className="size-4" /></IconButton>
+                                    <IconButton onClick={() => setCreatingDraft(null)} className="size-7" tip={t('cancel')} aria-label={t('cancel')}><X className="size-4" /></IconButton>
+                                </div>
+                            );
+                        })()}
+                        {visibleKeys.length === 0 && !creatingDraft && <p className="py-6 text-center text-xs text-muted-foreground">{t(state.keys.length ? 'keyNoMatches' : 'keysRequiredFirst')}</p>}
                         {visibleKeys.map((channelKey) => {
                             const record = probeMap[channelKey.name];
                             const count = grantCounts.get(channelKey.name) ?? 0;
@@ -251,37 +302,66 @@ export function FormKeys({ state, setState, probe }: {
                                         : cancelled ? 'bg-amber-500/80'
                                             : successful ? 'bg-emerald-500' : 'bg-muted-foreground/35';
                             const invalidName = !draft.name.trim() || state.keys.some((key) => key.name !== channelKey.name && key.name === draft.name.trim());
+                            const invalidKey = !draft.key.trim();
                             return editing === channelKey.name ? (
                                 <div key={channelKey.name} className="flex flex-wrap items-center gap-2 rounded-xl border border-border p-2">
-                                    <Input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commit(channelKey.name); } }} placeholder={t('keyName')} aria-label={t('keyName')} aria-invalid={invalidName} className="h-8 w-28 rounded-lg text-xs" />
-                                    <Input value={draft.key} onChange={(event) => setDraft({ ...draft, key: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commit(channelKey.name); } }} placeholder={t('apiKey')} aria-label={t('apiKey')} className="h-8 min-w-20 flex-1 rounded-lg font-mono text-xs" />
-                                    <IconButton onClick={() => commit(channelKey.name)} disabled={invalidName} className="size-7" tip={t('save')} aria-label={t('save')}><Check className="size-4" /></IconButton>
+                                    <Input
+                                        value={draft.name}
+                                        onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Enter') { event.preventDefault(); commit(channelKey.name); }
+                                            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(null); }
+                                        }}
+                                        placeholder={t('keyName')}
+                                        aria-label={t('keyName')}
+                                        aria-invalid={invalidName}
+                                        className="h-8 w-28 rounded-lg text-xs"
+                                    />
+                                    <Input
+                                        value={draft.key}
+                                        onChange={(event) => setDraft({ ...draft, key: event.target.value })}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Enter') { event.preventDefault(); commit(channelKey.name); }
+                                            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(null); }
+                                        }}
+                                        placeholder={t('apiKey')}
+                                        aria-label={t('apiKey')}
+                                        aria-invalid={invalidKey}
+                                        className="h-8 min-w-28 flex-1 rounded-lg font-mono text-xs"
+                                    />
+                                    <IconButton onClick={() => commit(channelKey.name)} disabled={invalidName || invalidKey} className="size-7" tip={t('save')} aria-label={t('save')}><Check className="size-4" /></IconButton>
                                     <IconButton onClick={() => setEditing(null)} className="size-7" tip={t('cancel')} aria-label={t('cancel')}><X className="size-4" /></IconButton>
                                 </div>
                             ) : (
-                                <div key={channelKey.name} className="flex items-center gap-2 rounded-xl border border-border px-3 py-2">
-                                    <Checkbox checked={selected.has(channelKey.name)} aria-label={t('keySelect', { name: channelKey.name })} onCheckedChange={(checked) => setSelected((prev) => {
-                                        const next = new Set(prev);
-                                        if (checked) next.add(channelKey.name); else next.delete(channelKey.name);
-                                        return next;
-                                    })} />
-                                    <Tooltip>
-                                        <TooltipTrigger asChild>
-                                            <span tabIndex={0} aria-label={statusLabel} className={'size-1.5 shrink-0 rounded-full ' + statusDot} />
-                                        </TooltipTrigger>
-                                        <TooltipContent className="max-w-72 break-words">{failed ? record.error : statusLabel}</TooltipContent>
-                                    </Tooltip>
-                                    <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
-                                        <span className="truncate text-xs font-medium sm:w-24 sm:shrink-0" title={channelKey.name}>{channelKey.name}</span>
-                                        <span className="truncate font-mono text-[11px] text-muted-foreground">{channelKey.key ? maskKey(channelKey.key) : t('keyEmpty')}</span>
+                                <div key={channelKey.name} className="flex flex-wrap items-center gap-2 rounded-xl border border-border px-3 py-2 sm:flex-nowrap">
+                                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                                        <Checkbox checked={selected.has(channelKey.name)} aria-label={t('keySelect', { name: channelKey.name })} onCheckedChange={(checked) => setSelected((prev) => {
+                                            const next = new Set(prev);
+                                            if (checked) next.add(channelKey.name); else next.delete(channelKey.name);
+                                            return next;
+                                        })} />
+                                        <Tooltip>
+                                            <TooltipTrigger asChild>
+                                                <button type="button" aria-label={statusLabel} className="inline-flex size-5 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                                                    <span aria-hidden="true" className={'size-1.5 rounded-full ' + statusDot} />
+                                                </button>
+                                            </TooltipTrigger>
+                                            <TooltipContent className="max-w-72 break-words">{failed ? record.error : statusLabel}</TooltipContent>
+                                        </Tooltip>
+                                        <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
+                                            <span className="truncate text-xs font-medium sm:w-24 sm:shrink-0" title={channelKey.name}>{channelKey.name}</span>
+                                            <span className="truncate font-mono text-[11px] text-muted-foreground">{channelKey.key ? maskKey(channelKey.key) : t('keyEmpty')}</span>
+                                        </div>
                                     </div>
-                                    <span className="text-xs tabular-nums text-muted-foreground" title={t('keyGrantCount', { count })}>{count}</span>
-                                    <Switch checked={channelKey.enabled} onCheckedChange={(checked) => setEnabled([channelKey.name], checked)} aria-label={t('keyToggle', { name: channelKey.name })} />
-                                    <IconButton onClick={() => enqueueKeys([channelKey])} disabled={queued || keyProbing || !channelKey.key.trim() || !state.base_url.trim()} className="size-7 shrink-0" tip={queued ? t('keyProbeQueued') : t('modelRefresh')} aria-label={t('modelRefresh')}>
-                                        <RefreshCw className={'size-3.5 ' + (keyProbing ? 'animate-spin' : '')} />
-                                    </IconButton>
-                                    <IconButton onClick={() => { setDraft({ name: channelKey.name, key: channelKey.key }); setEditing(channelKey.name); }} className="size-7 shrink-0" tip={t('edit')} aria-label={t('edit')}><Pencil className="size-3.5" /></IconButton>
-                                    <IconButton onClick={() => remove([channelKey.name])} className="size-7 shrink-0 hover:text-destructive-text" tip={t('delete')} aria-label={t('delete')}><Trash2 className="size-3.5" /></IconButton>
+                                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                                        <span className="text-xs tabular-nums text-muted-foreground" title={t('keyGrantCount', { count })}>{count}</span>
+                                        <Switch checked={channelKey.enabled} onCheckedChange={(checked) => setEnabled([channelKey.name], checked)} aria-label={t('keyToggle', { name: channelKey.name })} />
+                                        <IconButton onClick={() => enqueueKeys([channelKey])} disabled={queued || keyProbing || !channelKey.key.trim() || !state.base_url.trim()} className="size-7 shrink-0" tip={queued ? t('keyProbeQueued') : t('modelRefresh')} aria-label={t('modelRefresh')}>
+                                            <RefreshCw className={'size-3.5 ' + (keyProbing ? 'animate-spin' : '')} />
+                                        </IconButton>
+                                        <IconButton onClick={() => { setCreatingDraft(null); setDraft({ name: channelKey.name, key: channelKey.key }); setEditing(channelKey.name); }} className="size-7 shrink-0" tip={t('edit')} aria-label={t('edit')}><Pencil className="size-3.5" /></IconButton>
+                                        <IconButton onClick={() => remove([channelKey.name])} className="size-7 shrink-0 hover:text-destructive-text" tip={t('delete')} aria-label={t('delete')}><Trash2 className="size-3.5" /></IconButton>
+                                    </div>
                                 </div>
                             );
                         })}

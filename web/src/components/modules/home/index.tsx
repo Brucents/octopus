@@ -90,6 +90,18 @@ export function HomeActions() {
         link.click();
     };
 
+    useEffect(() => {
+        if (!preview) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setPreview(null);
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [preview]);
+
     return (
         <div className="flex items-center gap-2">
             <button
@@ -144,31 +156,45 @@ export function HomeActions() {
             )}
 
             {preview && (
-                <div className="fixed inset-0 z-60 flex flex-col items-center justify-center gap-3 bg-background/95 p-4 backdrop-blur-sm">
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={t('share')}
+                    onClick={(event) => {
+                        if (event.target === event.currentTarget) setPreview(null);
+                    }}
+                    className="fixed inset-0 z-60 flex flex-col items-center justify-center gap-3 bg-background/95 p-4 backdrop-blur-sm"
+                >
                     <img
                         src={preview.url}
                         alt=""
-                        className="max-h-[75vh] min-h-0 w-auto max-w-full rounded-2xl border border-border object-contain"
+                        className="max-h-[75dvh] min-h-0 w-auto max-w-full rounded-2xl border border-border object-contain"
                     />
                     <div className="flex shrink-0 items-center gap-2">
                         <button
                             type="button"
                             onClick={handleCopyImage}
-                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+                            aria-label={tCommon('copy.label')}
+                            title={tCommon('copy.label')}
+                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
                         >
                             <Copy className="size-4" />
                         </button>
                         <button
                             type="button"
                             onClick={handleDownloadImage}
-                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+                            aria-label={t('share')}
+                            title={t('share')}
+                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
                         >
                             <Download className="size-4" />
                         </button>
                         <button
                             type="button"
                             onClick={() => setPreview(null)}
-                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground active:scale-95"
+                            aria-label={tCommon('close')}
+                            title={tCommon('close')}
+                            className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95"
                         >
                             <X className="size-4" />
                         </button>

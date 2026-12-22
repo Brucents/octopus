@@ -11,6 +11,7 @@ import {
     MorphingDialog,
     MorphingDialogContainer,
     MorphingDialogContent,
+    MorphingDialogTitle,
     MorphingDialogTrigger,
     useMorphingDialog,
 } from '@/components/ui/morphing-dialog';
@@ -27,19 +28,23 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { CopyIconButton } from '@/components/common/CopyButton';
 
-function toExpireAt(date: Date, time: string): number {
-    const t = /^\d{2}:\d{2}$/.test(time) ? time : '00:00';
-    const [hh, mm] = t.split(':').map(Number);
-    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), hh, mm, 0));
-    // 返回 Unix 时间戳（秒）
-    return Math.floor(d.getTime() / 1000);
+// 统一按浏览器本地时区合成 Unix 秒时间戳，与后端校验及 APIKeyDashboard 展示口径一致。
+function toLocalExpireAt(date: Date, time: string): number {
+    const normalized = normalizeHHmm(time);
+    const [hh, mm] = normalized.split(':').map(Number);
+    const localDate = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hh, mm, 0, 0);
+    return Math.floor(localDate.getTime() / 1000);
 }
 
 function parseExpireDate(expireAt?: number): Date | undefined {
     if (!expireAt) return undefined;
-    // 从 Unix 时间戳（秒）转换为 Date
     const d = new Date(expireAt * 1000);
-    return isNaN(d.getTime()) ? undefined : d;
+    return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
+function formatLocalHHmm(date?: Date): string {
+    if (!date) return '00:00';
+    return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
 }
 
 function normalizeHHmm(input: string): string {
@@ -59,6 +64,7 @@ function normalizeMoneyInput(input: string): string {
 type APIKeyFormData = Omit<APIKey, 'id'>;
 
 interface APIKeyFormProps {
+    title: string;
     apiKey?: APIKey;
     isPending: boolean;
     submitLabel: string;
@@ -66,7 +72,7 @@ interface APIKeyFormProps {
     onClose: () => void;
 }
 
-function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKeyFormProps) {
+function APIKeyForm({ title, apiKey, isPending, submitLabel, onSubmit, onClose }: APIKeyFormProps) {
     const t = useTranslations('setting');
     const { data: groups = [] } = useGroupList();
 
@@ -81,55 +87,50 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
     const [maxCostInput, setMaxCostInput] = useState(() =>
         apiKey?.max_cost != null ? String(apiKey.max_cost) : ''
     );
-    const [expireTime, setExpireTime] = useState(() => {
-        if (apiKey?.expire_at) {
-            const d = new Date(apiKey.expire_at * 1000);
-            if (!isNaN(d.getTime())) {
-                return `${d.getUTCHours().toString().padStart(2, '0')}:${d.getUTCMinutes().toString().padStart(2, '0')}`;
-            }
-        }
-        return '00:00';
-    });
+    const [expireDateDraft, setExpireDateDraft] = useState<Date | undefined>(() =>
+        parseExpireDate(apiKey?.expire_at)
+    );
+    const [expireTimeDraft, setExpireTimeDraft] = useState<string>(() =>
+        formatLocalHHmm(parseExpireDate(apiKey?.expire_at))
+    );
+    const [expireEdited, setExpireEdited] = useState(false);
     const [expireOpen, setExpireOpen] = useState(false);
 
     const availableModels = Array.from(new Set(groups.map((g) => g.name).filter(Boolean)));
     const supportedModels = new Set(form.supported_models);
 
-    const expireDate = parseExpireDate(form.expire_at);
-    const neverExpire = !form.expire_at;
+    const neverExpire = !expireDateDraft;
     const isUnlimitedCost = maxCostInput.trim() === '';
 
     const expireLabel = neverExpire
         ? t('apiKey.form.neverExpire')
-        : expireDate
-            ? expireDate.toLocaleDateString()
-            : t('apiKey.form.selectDate');
+        : expireDateDraft.toLocaleDateString();
 
     const updateForm = (updater: Partial<APIKeyFormData>) => {
         setForm((prev) => ({ ...prev, ...updater }));
     };
 
     const handleSelectDate = (d: Date | undefined) => {
+        setExpireEdited(true);
+        setExpireDateDraft(d);
         if (d) {
-            updateForm({ expire_at: toExpireAt(d, expireTime) });
             setExpireOpen(false);
-        } else {
-            updateForm({ expire_at: undefined });
         }
     };
 
     const handleTimeBlur = () => {
-        if (!expireDate) return;
-        const normalized = normalizeHHmm(expireTime);
-        setExpireTime(normalized);
-        updateForm({ expire_at: toExpireAt(expireDate, normalized) });
+        if (!expireDateDraft) return;
+        const normalized = normalizeHHmm(expireTimeDraft);
+        setExpireTimeDraft(normalized);
+        setExpireEdited(true);
     };
 
     const handleToggleNeverExpire = () => {
+        setExpireEdited(true);
         if (neverExpire) {
-            updateForm({ expire_at: toExpireAt(new Date(), expireTime) });
+            setExpireDateDraft(new Date());
         } else {
-            updateForm({ expire_at: undefined });
+            setExpireDateDraft(undefined);
             setExpireOpen(false);
         }
     };
@@ -149,14 +150,26 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (!form.name.trim()) return;
-        onSubmit(form);
+        // 未修改过期时间时保留原时间戳，避免无意重算或丢失秒数；修改过则在提交时用同一合成函数计算，避免回车绕过 onBlur。
+        const resolvedExpireAt = expireEdited
+            ? (expireDateDraft ? toLocalExpireAt(expireDateDraft, expireTimeDraft) : undefined)
+            : apiKey?.expire_at;
+        onSubmit({
+            ...form,
+            expire_at: resolvedExpireAt,
+        });
     };
 
     return (
-        <form onSubmit={handleSubmit} className="grid gap-2">
+        <form onSubmit={handleSubmit} className="grid gap-2.5">
+            <MorphingDialogTitle className="text-base font-semibold text-card-foreground">
+                {title}
+            </MorphingDialogTitle>
+
             <label className="grid gap-1 text-xs text-muted-foreground">
                 {t('apiKey.form.name')}
                 <Input
+                    autoFocus
                     type="text"
                     value={form.name}
                     onChange={(e) => updateForm({ name: e.target.value })}
@@ -181,7 +194,7 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
             <div className="grid gap-1 text-xs text-muted-foreground">
                 {t('apiKey.form.maxCost')}
                 <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
+                    <div className="relative flex-1 min-w-0">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">$</span>
                         <Input
                             type="text"
@@ -213,7 +226,7 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
 
             <div className="grid gap-1 text-xs text-muted-foreground">
                 {t('apiKey.form.expireAt')}
-                <div className="flex items-center gap-2 relative">
+                <div className="flex flex-wrap items-center gap-2 relative">
                     <Popover
                         open={expireOpen && !neverExpire}
                         onOpenChange={setExpireOpen}
@@ -222,10 +235,10 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
                             <button
                                 type="button"
                                 disabled={isPending || neverExpire}
-                                className="h-9 flex-1 flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-3 text-sm text-foreground transition-colors hover:bg-muted/30 disabled:opacity-50"
+                                className="h-9 min-w-32 flex-1 flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-3 text-sm text-foreground transition-colors hover:bg-muted/30 disabled:opacity-50"
                             >
                                 <span className="truncate">{expireLabel}</span>
-                                <CalendarDays className="size-4 text-muted-foreground" />
+                                <CalendarDays className="size-4 shrink-0 text-muted-foreground" />
                             </button>
                         </PopoverTrigger>
                         <PopoverContent
@@ -236,7 +249,7 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
                         >
                             <Calendar
                                 mode="single"
-                                selected={expireDate}
+                                selected={expireDateDraft}
                                 onSelect={handleSelectDate}
                                 disabled={isPending}
                                 classNames={{ today: '' }}
@@ -246,11 +259,14 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
 
                     <Input
                         type="text"
-                        value={expireTime}
-                        onChange={(e) => setExpireTime(e.target.value.replace(/[^\d:]/g, '').slice(0, 5))}
+                        value={expireTimeDraft}
+                        onChange={(e) => {
+                            setExpireEdited(true);
+                            setExpireTimeDraft(e.target.value.replace(/[^\d:]/g, '').slice(0, 5));
+                        }}
                         onBlur={handleTimeBlur}
-                        className="h-9 w-[92px] text-sm rounded-xl"
-                        disabled={isPending || neverExpire || !expireDate}
+                        className="h-9 w-[88px] shrink-0 text-sm tabular-nums rounded-xl"
+                        disabled={isPending || neverExpire}
                         inputMode="numeric"
                         placeholder="HH:mm"
                     />
@@ -311,19 +327,19 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
                         </div>
                     )}
                 </div>
-                <div className="text-[11px] text-muted-foreground/80">{t('apiKey.form.modelsHint')}</div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex items-center justify-between py-1">
                 <span className="text-xs text-muted-foreground">{t('apiKey.form.enabled')}</span>
                 <Switch
-                    checked={form.enabled ?? true}
+                    checked={form.enabled}
                     onCheckedChange={(checked) => updateForm({ enabled: checked })}
                     disabled={isPending}
+                    aria-label={t('apiKey.form.enabled')}
                 />
             </div>
 
-            <div className="flex gap-2 pt-2 mt-3">
+            <div className="flex gap-2 pt-1">
                 <button
                     type="button"
                     onClick={onClose}
@@ -346,65 +362,51 @@ function APIKeyForm({ apiKey, isPending, submitLabel, onSubmit, onClose }: APIKe
     );
 }
 
-function APIKeyFormOverlay({
-    layoutId,
+function APIKeyFormDialogBody({
+    title,
     apiKey,
     isPending,
     submitLabel,
     onSubmit,
-    onClose,
 }: {
-    layoutId: string;
+    title: string;
     apiKey?: APIKey;
     isPending: boolean;
     submitLabel: string;
-    onSubmit: (data: APIKeyFormData) => void;
-    onClose: () => void;
+    onSubmit: (data: APIKeyFormData, close: () => void) => void;
 }) {
+    const { setIsOpen } = useMorphingDialog();
+    const close = () => setIsOpen(false);
     return (
-        <motion.div
-            layoutId={layoutId}
-            className="absolute left-1/2 top-1/2 z-20 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 bg-card p-5 rounded-3xl border border-border max-h-[80vh] overflow-auto"
-            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-        >
-            <APIKeyForm
-                apiKey={apiKey}
-                isPending={isPending}
-                submitLabel={submitLabel}
-                onSubmit={onSubmit}
-                onClose={onClose}
-            />
-        </motion.div>
+        <APIKeyForm
+            title={title}
+            apiKey={apiKey}
+            isPending={isPending}
+            submitLabel={submitLabel}
+            onSubmit={(data) => onSubmit(data, close)}
+            onClose={close}
+        />
     );
 }
 
-function APIKeyStatsCard({
-    layoutId,
-    apiKey,
-    onClose,
-}: {
-    layoutId: string;
-    apiKey: APIKey;
-    onClose: () => void;
-}) {
+function APIKeyStatsDialogBody({ apiKey }: { apiKey: APIKey }) {
     const t = useTranslations('setting');
+    const tCommon = useTranslations('common');
+    const { setIsOpen } = useMorphingDialog();
     const { data: statsList = [] } = useStatsAPIKey();
     const stats = statsList.find((s) => s.api_key_id === apiKey.id);
 
     return (
-        <motion.div
-            layoutId={layoutId}
-            className="absolute left-1/2 top-1/2 z-30 w-[min(320px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex flex-col bg-card p-5 rounded-3xl border border-border max-h-[80vh] overflow-auto"
-            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-        >
+        <div className="flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-3">
-                <h3 className="text-sm font-semibold text-card-foreground line-clamp-1">
+                <MorphingDialogTitle className="text-sm font-semibold text-card-foreground line-clamp-1">
                     {apiKey.name}
-                </h3>
+                </MorphingDialogTitle>
                 <button
                     type="button"
-                    onClick={onClose}
-                    className="size-8 flex items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors hover:bg-muted/80"
+                    aria-label={tCommon('close')}
+                    onClick={() => setIsOpen(false)}
+                    className="size-8 shrink-0 flex items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground"
                 >
                     <X className="size-4" />
                 </button>
@@ -458,58 +460,94 @@ function APIKeyStatsCard({
                     </div>
                 </div>
             )}
-        </motion.div>
+        </div>
     );
 }
 
 function APIKeyKeyItem({
     apiKey,
-    statsLayoutId,
-    editLayoutId,
     deleteLayoutId,
-    onViewStats,
-    onEdit,
+    isUpdating,
+    onUpdate,
     onDelete,
     isDeleting,
+    now,
 }: {
     apiKey: APIKey;
-    statsLayoutId: string;
-    editLayoutId: string;
     deleteLayoutId: string;
-    onViewStats: () => void;
-    onEdit: () => void;
+    isUpdating: boolean;
+    onUpdate: (data: APIKeyFormData, close: () => void) => void;
     onDelete: () => void;
     isDeleting: boolean;
+    now: number;
 }) {
     const t = useTranslations('setting');
+    const tDashboard = useTranslations('apiKeyDashboard');
+    const tChannel = useTranslations('channel.stats');
     const [confirmDelete, setConfirmDelete] = useState(false);
+    const isExpired = Boolean(apiKey.expire_at && apiKey.expire_at * 1000 < now);
 
     return (
         <motion.div
             layout
             exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.2 } }}
             transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-            className="group relative flex items-center justify-between gap-3 p-3 rounded-xl bg-muted/50 overflow-hidden origin-top"
+            className="group relative flex items-center justify-between gap-2 p-3 rounded-xl bg-muted/50 overflow-hidden origin-top"
         >
-            <span className="text-sm font-medium truncate">{apiKey.name}</span>
+            <div className={cn('flex min-w-0 flex-1 items-center gap-1.5', !apiKey.enabled && 'opacity-60')}>
+                <span className="text-sm font-medium truncate" title={apiKey.name}>{apiKey.name}</span>
+                {!apiKey.enabled && (
+                    <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px] text-muted-foreground">
+                        {tChannel('keyDisabled')}
+                    </Badge>
+                )}
+                {isExpired && (
+                    <Badge variant="outline" className="shrink-0 border-destructive/30 bg-destructive/10 px-1.5 py-0 text-[10px] text-destructive-text">
+                        {tDashboard('expired')}
+                    </Badge>
+                )}
+            </div>
 
-            <div className="flex items-center gap-1.5">
-                <motion.button
-                    type="button"
-                    layoutId={statsLayoutId}
-                    onClick={onViewStats}
-                    className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
-                >
-                    <Info className="size-4" />
-                </motion.button>
-                <motion.button
-                    type="button"
-                    layoutId={editLayoutId}
-                    onClick={onEdit}
-                    className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
-                >
-                    <Pencil className="size-4" />
-                </motion.button>
+            <div className="flex shrink-0 items-center gap-1.5">
+                <MorphingDialog>
+                    <MorphingDialogTrigger
+                        aria-label={apiKey.name}
+                        title={apiKey.name}
+                        className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
+                    >
+                        <Info className="size-4" />
+                    </MorphingDialogTrigger>
+                    <MorphingDialogContainer>
+                        <MorphingDialogContent className="w-[min(340px,calc(100vw-2rem))] max-h-[80dvh] overflow-auto rounded-3xl border border-border bg-card p-5 text-card-foreground shadow-xl">
+                            <APIKeyStatsDialogBody apiKey={apiKey} />
+                        </MorphingDialogContent>
+                    </MorphingDialogContainer>
+                </MorphingDialog>
+
+                <MorphingDialog>
+                    <MorphingDialogTrigger
+                        aria-label={t('apiKey.form.save')}
+                        title={t('apiKey.form.save')}
+                        className="flex size-8 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-95"
+                    >
+                        <Pencil className="size-4" />
+                    </MorphingDialogTrigger>
+                    <MorphingDialogContainer>
+                        <MorphingDialogContent
+                            dismissOnClickOutside={false}
+                            className="w-[min(420px,calc(100vw-2rem))] max-h-[85dvh] overflow-auto rounded-3xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+                        >
+                            <APIKeyFormDialogBody
+                                title={apiKey.name}
+                                apiKey={apiKey}
+                                isPending={isUpdating}
+                                submitLabel={t('apiKey.form.save')}
+                                onSubmit={onUpdate}
+                            />
+                        </MorphingDialogContent>
+                    </MorphingDialogContainer>
+                </MorphingDialog>
+
                 <CopyIconButton
                     text={apiKey.api_key}
                     className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary transition-all hover:bg-primary hover:text-primary-foreground active:scale-95"
@@ -519,7 +557,9 @@ function APIKeyKeyItem({
 
                 {!confirmDelete && (
                     <motion.button
+                        type="button"
                         layoutId={deleteLayoutId}
+                        aria-label={t('apiKey.form.confirm')}
                         onClick={() => setConfirmDelete(true)}
                         className="flex size-8 items-center justify-center rounded-lg bg-destructive/10 text-destructive-text transition-colors hover:bg-destructive hover:text-destructive-foreground"
                     >
@@ -536,12 +576,15 @@ function APIKeyKeyItem({
                         transition={{ type: 'spring', stiffness: 400, damping: 30 }}
                     >
                         <button
+                            type="button"
+                            aria-label={t('apiKey.form.cancel')}
                             onClick={() => setConfirmDelete(false)}
                             className="flex size-8 items-center justify-center rounded-lg bg-destructive-foreground/20 text-destructive-foreground transition-all hover:bg-destructive-foreground/30 active:scale-95"
                         >
                             <X className="size-4" />
                         </button>
                         <button
+                            type="button"
                             onClick={onDelete}
                             disabled={isDeleting}
                             className="flex-1 h-8 flex items-center justify-center gap-1.5 rounded-lg bg-destructive-foreground text-destructive text-sm font-medium transition-all hover:bg-destructive-foreground/90 active:scale-[0.98] disabled:opacity-50"
@@ -565,9 +608,7 @@ function APIKeyPanelBase({
     idPrefix: string;
     containerClassName: string;
     listClassName: string;
-    renderHeaderExtra?: (ctx: {
-        disabled: boolean;
-    }) => React.ReactNode;
+    renderHeaderExtra?: () => React.ReactNode;
 }) {
     const t = useTranslations('setting');
     const { data: apiKeys, isLoading: apiKeysLoading, error: apiKeysError } = useAPIKeyList();
@@ -576,15 +617,9 @@ function APIKeyPanelBase({
     const deleteAPIKey = useDeleteAPIKey();
 
     const instanceId = useId();
-    const addLayoutId = `add-btn-${idPrefix}-${instanceId}`;
-    const statsPrefix = `${idPrefix}-stats-${instanceId}`;
-    const editPrefix = `${idPrefix}-edit-${instanceId}`;
-    const deletePrefix = `${idPrefix}-delete-`;
-
-    const [isAdding, setIsAdding] = useState(false);
-    const [viewingStats, setViewingStats] = useState<APIKey | null>(null);
-    const [editingKey, setEditingKey] = useState<APIKey | null>(null);
+    const deletePrefix = `${idPrefix}-delete-${instanceId}-`;
     const [deletingId, setDeletingId] = useState<number | null>(null);
+    const [renderNow] = useState(() => Date.now());
 
     const apiKeyList = apiKeys ?? [];
 
@@ -602,19 +637,11 @@ function APIKeyPanelBase({
         });
     };
 
-    const closeAllOverlays = () => {
-        setIsAdding(false);
-        setViewingStats(null);
-        setEditingKey(null);
-    };
-
-    const disabledHeaderActions = createAPIKey.isPending || isAdding || !!viewingStats || !!editingKey;
-
-    const handleCreate = (data: APIKeyFormData) => {
+    const handleCreate = (data: APIKeyFormData, close: () => void) => {
         createAPIKey.mutate(data, {
             onSuccess: () => {
                 toast.success(t('apiKey.toast.createSuccess'));
-                setIsAdding(false);
+                close();
             },
             onError: (error) => {
                 const msg = error instanceof Error ? error.message : undefined;
@@ -623,11 +650,11 @@ function APIKeyPanelBase({
         });
     };
 
-    const handleUpdate = (apiKey: APIKey, data: APIKeyFormData) => {
+    const handleUpdate = (apiKey: APIKey, data: APIKeyFormData, close: () => void) => {
         updateAPIKey.mutate({ id: apiKey.id, ...data }, {
             onSuccess: () => {
                 toast.success(t('apiKey.toast.updateSuccess'));
-                setEditingKey(null);
+                close();
             },
             onError: (error) => {
                 const msg = error instanceof Error ? error.message : undefined;
@@ -640,57 +667,35 @@ function APIKeyPanelBase({
         <div className={containerClassName}>
             <div className="flex items-center justify-between gap-3">
                 <h2 className="text-lg font-bold text-card-foreground flex items-center gap-2">
-                    <KeyRound className="h-5 w-5" />
+                    <KeyRound className="h-5 w-5 shrink-0" />
                     {t('apiKey.title')}
                 </h2>
                 <div className="flex items-center gap-2">
-                    <motion.button
-                        layoutId={addLayoutId}
-                        type="button"
-                        onClick={() => setIsAdding(true)}
-                        disabled={disabledHeaderActions}
-                        className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted disabled:opacity-50"
-                    >
-                        <Plus className="size-4" />
-                    </motion.button>
-                    {renderHeaderExtra?.({ disabled: disabledHeaderActions })}
+                    <MorphingDialog>
+                        <MorphingDialogTrigger
+                            aria-label={t('apiKey.add')}
+                            title={t('apiKey.add')}
+                            className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                            <Plus className="size-4" />
+                        </MorphingDialogTrigger>
+                        <MorphingDialogContainer>
+                            <MorphingDialogContent
+                                dismissOnClickOutside={false}
+                                className="w-[min(420px,calc(100vw-2rem))] max-h-[85dvh] overflow-auto rounded-3xl border border-border bg-card p-5 text-card-foreground shadow-xl"
+                            >
+                                <APIKeyFormDialogBody
+                                    title={t('apiKey.add')}
+                                    isPending={createAPIKey.isPending}
+                                    submitLabel={t('apiKey.form.create')}
+                                    onSubmit={handleCreate}
+                                />
+                            </MorphingDialogContent>
+                        </MorphingDialogContainer>
+                    </MorphingDialog>
+                    {renderHeaderExtra?.()}
                 </div>
             </div>
-
-            <AnimatePresence>
-                {isAdding && (
-                    <APIKeyFormOverlay
-                        layoutId={addLayoutId}
-                        isPending={createAPIKey.isPending}
-                        submitLabel={t('apiKey.form.create')}
-                        onSubmit={handleCreate}
-                        onClose={() => setIsAdding(false)}
-                    />
-                )}
-            </AnimatePresence>
-
-            <AnimatePresence>
-                {viewingStats && (
-                    <APIKeyStatsCard
-                        layoutId={`${statsPrefix}-${viewingStats.id}`}
-                        apiKey={viewingStats}
-                        onClose={() => setViewingStats(null)}
-                    />
-                )}
-            </AnimatePresence>
-
-            <AnimatePresence>
-                {editingKey && (
-                    <APIKeyFormOverlay
-                        layoutId={`${editPrefix}-${editingKey.id}`}
-                        apiKey={editingKey}
-                        isPending={updateAPIKey.isPending}
-                        submitLabel={t('apiKey.form.save')}
-                        onSubmit={(data) => handleUpdate(editingKey, data)}
-                        onClose={() => setEditingKey(null)}
-                    />
-                )}
-            </AnimatePresence>
 
             <div className={listClassName}>
                 {apiKeysLoading ? (
@@ -707,30 +712,18 @@ function APIKeyPanelBase({
                     </div>
                 ) : (
                     <AnimatePresence>
-                        {apiKeyList.map((apiKey) => {
-                            const statsLayoutId = `${statsPrefix}-${apiKey.id}`;
-                            const editLayoutId = `${editPrefix}-${apiKey.id}`;
-                            const deleteLayoutId = `${deletePrefix}${apiKey.id}`;
-                            return (
-                                <APIKeyKeyItem
-                                    key={apiKey.id}
-                                    apiKey={apiKey}
-                                    statsLayoutId={statsLayoutId}
-                                    editLayoutId={editLayoutId}
-                                    deleteLayoutId={deleteLayoutId}
-                                    onViewStats={() => {
-                                        closeAllOverlays();
-                                        setViewingStats(apiKey);
-                                    }}
-                                    onEdit={() => {
-                                        closeAllOverlays();
-                                        setEditingKey(apiKey);
-                                    }}
-                                    onDelete={() => handleDelete(apiKey.id)}
-                                    isDeleting={deleteAPIKey.isPending && deletingId === apiKey.id}
-                                />
-                            );
-                        })}
+                        {apiKeyList.map((apiKey) => (
+                            <APIKeyKeyItem
+                                key={apiKey.id}
+                                apiKey={apiKey}
+                                deleteLayoutId={`${deletePrefix}${apiKey.id}`}
+                                isUpdating={updateAPIKey.isPending}
+                                onUpdate={(data, close) => handleUpdate(apiKey, data, close)}
+                                onDelete={() => handleDelete(apiKey.id)}
+                                isDeleting={deleteAPIKey.isPending && deletingId === apiKey.id}
+                                now={renderNow}
+                            />
+                        ))}
                     </AnimatePresence>
                 )}
             </div>
@@ -739,17 +732,20 @@ function APIKeyPanelBase({
 }
 
 function APIKeyDialogPanel() {
+    const tCommon = useTranslations('common');
     const { setIsOpen } = useMorphingDialog();
     return (
         <APIKeyPanelBase
             idPrefix="apikey-dialog"
-            containerClassName="rounded-3xl border border-border bg-card p-6 space-y-5 relative w-screen max-w-full md:max-w-xl"
-            listClassName="space-y-2 h-[calc(100vh-10rem)] overflow-y-auto"
+            containerClassName="rounded-3xl border border-border bg-card p-6 space-y-5 relative w-[min(calc(100vw-2rem),36rem)] max-w-full"
+            listClassName="space-y-2 h-[min(calc(100dvh-10rem),34rem)] overflow-y-auto"
             renderHeaderExtra={() => (
                 <button
                     type="button"
+                    aria-label={tCommon('close')}
+                    title={tCommon('close')}
                     onClick={() => setIsOpen(false)}
-                    className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted"
+                    className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 >
                     <X className="size-4" />
                 </button>
@@ -759,26 +755,21 @@ function APIKeyDialogPanel() {
 }
 
 export function SettingAPIKey() {
+    const t = useTranslations('setting');
     return (
         <APIKeyPanelBase
             idPrefix="apikey"
             containerClassName="rounded-3xl border border-border bg-card p-6 space-y-5 relative"
             listClassName="space-y-2 h-36 overflow-y-auto"
-            renderHeaderExtra={({ disabled }) => (
+            renderHeaderExtra={() => (
                 <MorphingDialog>
-                    {disabled ? (
-                        <button
-                            type="button"
-                            disabled
-                            className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground opacity-50"
-                        >
-                            <Maximize2 className="size-4" />
-                        </button>
-                    ) : (
-                        <MorphingDialogTrigger className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted">
-                            <Maximize2 className="size-4" />
-                        </MorphingDialogTrigger>
-                    )}
+                    <MorphingDialogTrigger
+                        aria-label={t('apiKey.title')}
+                        title={t('apiKey.title')}
+                        className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                        <Maximize2 className="size-4" />
+                    </MorphingDialogTrigger>
                     <MorphingDialogContainer>
                         <MorphingDialogContent className="relative">
                             <APIKeyDialogPanel />

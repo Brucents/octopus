@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
     AlertCircle,
     AlertTriangle,
@@ -146,8 +146,8 @@ function formatRouteAction(attempt: AttemptRecord, t: ReturnType<typeof useTrans
     }
 }
 
-// LogMetrics 渲染时间、API Key、耗时、费用和 Token 指标; card 变体用于卡片栅格, footer 变体用于弹窗底部。
-function LogMetrics({ log, now, brandColor, variant }: { log: RelayLogOverview; now: number; brandColor: string; variant: 'card' | 'footer' }) {
+// LogMetrics 渲染时间、API Key、耗时、费用和 Token 指标; 卡片与弹窗底部共用同一组结构化条目。
+function LogMetrics({ log, now }: { log: RelayLogOverview; now: number }) {
     const cachedTokens = log.usage.prompt_tokens_details?.cached_tokens ?? 0;
     const writeCachedTokens = log.usage.prompt_tokens_details?.write_cached_tokens ?? 0;
     // 普通输入 Token 与后端计费口径对齐：扣除缓存读取与缓存写入，避免重复计算。
@@ -166,34 +166,33 @@ function LogMetrics({ log, now, brandColor, variant }: { log: RelayLogOverview; 
     const outputSpeed = responseMs > 0 ? outputCount / (responseMs / 1000) : 0;
     const outputSpeedUnit = requestActive ? 'ev/s' : 't/s';
     const metrics = [
-        { key: 'time', Icon: Clock, iconClassName: 'size-3.5 shrink-0', iconStyle: { color: brandColor } as CSSProperties, value: formatTime(log.started_at), cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
-        { key: 'apiKey', Icon: KeyRound, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: log.api_key_name || '-', cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
-        { key: 'firstToken', Icon: Zap, iconClassName: 'size-3.5 shrink-0 text-amber-500', value: firstToken, cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1' },
+        { key: 'time', Icon: Clock, iconClassName: 'size-3.5 shrink-0 text-primary', value: formatTime(log.started_at) },
+        { key: 'apiKey', Icon: KeyRound, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: log.api_key_name || '-', title: log.api_key_name || '-' },
+        { key: 'firstToken', Icon: Zap, iconClassName: 'size-3.5 shrink-0 text-amber-500', value: firstToken },
         {
             key: 'duration',
             Icon: Cpu,
             iconClassName: 'size-3.5 shrink-0 text-blue-500',
             value: duration,
-            title: responseMs > 0 && !requestActive ? `Total: ${duration} · Upstream: ${formatMilliseconds(responseMs)}` : undefined,
-            cellClassName: 'whitespace-nowrap col-span-5 md:col-span-1',
+            title: responseMs > 0 && !requestActive ? `Total: ${duration} · Upstream: ${formatMilliseconds(responseMs)}` : duration,
         },
-        { key: 'prompt', Icon: ArrowDownToLine, iconClassName: 'size-3.5 shrink-0 text-green-500', value: normalPromptTokens.toLocaleString(), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
-        { key: 'cached', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-cyan-500', value: `${cachedTokens.toLocaleString()}`, cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
-        { key: 'cacheRate', Icon: Percent, iconClassName: 'size-3.5 shrink-0 text-teal-500', value: `${cacheRate}%`, valueClassName: 'tabular-nums', cellClassName: 'col-span-4 md:col-span-1' },
-        { key: 'completion', Icon: ArrowUpFromLine, iconClassName: 'size-3.5 shrink-0 text-purple-500', value: outputCount.toLocaleString(), cellClassName: 'col-span-4 md:col-span-1' },
-        { key: 'cacheWrite', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: writeCachedTokens.toLocaleString(), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
-        { key: 'speed', Icon: Gauge, iconClassName: 'size-3.5 shrink-0 text-sky-500', value: outputSpeed > 0 ? `${outputSpeed.toFixed(0)}${outputSpeedUnit}` : '-', cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
-        { key: 'cost', Icon: DollarSign, iconClassName: 'size-3.5 shrink-0 text-emerald-500', value: log.cost.toFixed(6), cellClassName: 'whitespace-nowrap col-span-4 md:col-span-1' },
+        { key: 'prompt', Icon: ArrowDownToLine, iconClassName: 'size-3.5 shrink-0 text-green-500', value: normalPromptTokens.toLocaleString() },
+        { key: 'cached', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-cyan-500', value: `${cachedTokens.toLocaleString()}` },
+        { key: 'cacheRate', Icon: Percent, iconClassName: 'size-3.5 shrink-0 text-teal-500', value: `${cacheRate}%` },
+        { key: 'completion', Icon: ArrowUpFromLine, iconClassName: 'size-3.5 shrink-0 text-purple-500', value: outputCount.toLocaleString() },
+        { key: 'cacheWrite', Icon: Database, iconClassName: 'size-3.5 shrink-0 text-orange-500', value: writeCachedTokens.toLocaleString() },
+        { key: 'speed', Icon: Gauge, iconClassName: 'size-3.5 shrink-0 text-sky-500', value: outputSpeed > 0 ? `${outputSpeed.toFixed(0)}${outputSpeedUnit}` : '-' },
+        { key: 'cost', Icon: DollarSign, iconClassName: 'size-3.5 shrink-0 text-emerald-500', value: log.cost.toFixed(6), title: `$${log.cost.toFixed(6)}` },
     ];
 
     return metrics.map((metric) => (
         <div
             key={metric.key}
-            title={metric.key === 'apiKey' ? log.api_key_name : metric.title}
-            className={cn('flex min-w-0 items-center gap-1.5', variant === 'card' && metric.cellClassName)}
+            title={metric.title ?? metric.value}
+            className="flex min-w-0 items-center gap-1.5"
         >
-            <metric.Icon className={metric.iconClassName} style={metric.iconStyle} />
-            <span>{metric.value}</span>
+            <metric.Icon className={metric.iconClassName} />
+            <span className="min-w-0 truncate tabular-nums">{metric.value}</span>
         </div>
     ));
 }
@@ -303,6 +302,7 @@ function JsonContent({
 function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
     const t = useTranslations('log.card');
     const statusT = useTranslations('log.status');
+    const tCommon = useTranslations('common');
     const [leftTab, setLeftTab] = useState<'request' | 'group'>('group');
     const [rightTab, setRightTab] = useState<'response' | 'attempts'>(() =>
         log.status === 'running' || ((log.status === 'failed' || log.status === 'canceled') && !log.has_response_body)
@@ -329,12 +329,13 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
         [responseBody.data?.content, responseBody.data?.status],
     );
     const attemptsQuery = useLogAttempts(log.request_id, log.detail_revision, detailReady && rightTab === 'attempts');
-    const { data: activeGroup } = useGroup(log.group_id, detailReady, detailReady);
+    const groupQuery = useGroup(log.group_id, detailReady, detailReady);
+    const activeGroup = groupQuery.data;
     const updateActiveItem = useUpdateGroup();
     const stopRequest = useStopRequest();
 
     const actualModel = log.target_model || log.model;
-    const { Icon, className: iconClassName, color: brandColor } = getModelIcon(actualModel);
+    const { Icon, className: iconClassName } = getModelIcon(actualModel);
     const errorText = log.error ?? '';
     const requestFailed = log.status === 'failed' || log.status === 'canceled';
     const responseCommitted = log.status === 'committed';
@@ -360,8 +361,8 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
     const omittedCount = attemptsQuery.data?.omitted_count ?? 0;
 
     return (
-        <MorphingDialogContent className="relative w-[calc(100vw-2rem)] md:w-[82vw] bg-card text-card-foreground px-6 py-4 rounded-3xl h-[calc(100vh-2rem)] flex flex-col overflow-hidden">
-            <MorphingDialogClose className="top-4 right-5 text-muted-foreground hover:text-foreground transition-colors" />
+        <MorphingDialogContent className="relative w-[calc(100vw-2rem)] md:w-[82vw] bg-card text-card-foreground px-4 py-4 md:px-6 rounded-3xl h-[calc(100dvh-2rem)] flex flex-col overflow-hidden">
+            <MorphingDialogClose aria-label={tCommon('close')} className="top-4 right-5 text-muted-foreground hover:text-foreground transition-colors" />
             <MorphingDialogTitle className="flex flex-wrap items-center gap-2 mb-3 text-sm pr-8">
                 <span className="flex min-w-0 items-center gap-2 w-full md:w-auto">
                     <Icon aria-hidden="true" className={cn('hidden shrink-0 md:block', iconClassName)} width={28} height={28} />
@@ -374,21 +375,20 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                         </Badge>
                     )}
                     {requestActive
-                        ? <Loader2 className={cn('size-3.5 animate-spin', log.status === 'committed' ? 'text-green-500' : log.failed_attempt_count > 0 ? 'text-red-500' : 'text-muted-foreground/50')} />
-                        : <ArrowRight className="size-3.5 text-muted-foreground/50" />}
+                        ? <Loader2 className={cn('size-3.5 shrink-0 animate-spin', log.status === 'committed' ? 'text-green-500' : log.failed_attempt_count > 0 ? 'text-destructive-text' : 'text-muted-foreground/50')} />
+                        : <ArrowRight className="size-3.5 shrink-0 text-muted-foreground/50" />}
                 </span>
-                <span className="flex items-center gap-2 w-full md:w-auto">
-                    <span className="text-xs text-muted-foreground/70"><span className="md:hidden">{PROTOCOL_LABELS[log.target_protocol]?.charAt(0) ?? '-'}</span><span className="hidden md:inline">{PROTOCOL_LABELS[log.target_protocol] ?? '-'}</span></span>
+                <span className="flex min-w-0 items-center gap-2 w-full md:w-auto">
+                    <span className="shrink-0 text-xs text-muted-foreground/70"><span className="md:hidden">{PROTOCOL_LABELS[log.target_protocol]?.charAt(0) ?? '-'}</span><span className="hidden md:inline">{PROTOCOL_LABELS[log.target_protocol] ?? '-'}</span></span>
                     <Badge
                         variant="secondary"
-                        className="text-xs px-1.5 py-0"
-                        style={{ backgroundColor: `${brandColor}15`, color: brandColor }}
+                        className="shrink-0 border border-border/60 text-xs px-1.5 py-0"
                     >
                         {log.target_channel_key || '-'}
                     </Badge>
-                    <span className="text-muted-foreground">{actualModel}</span>
+                    <span className="min-w-0 truncate text-muted-foreground" title={actualModel}>{actualModel}</span>
                     {log.failed_attempt_count > 0 && log.status === 'success' && (
-                        <Badge variant="outline" className="border-orange-500/30 bg-orange-500/10 px-1.5 py-0 text-[11px] text-orange-600 dark:text-orange-400">
+                        <Badge variant="outline" className="shrink-0 border-orange-500/30 bg-orange-500/10 px-1.5 py-0 text-[11px] text-orange-600 dark:text-orange-400">
                             <History className="mr-1 size-3" />
                             {t('retriedBadge', { count: log.failed_attempt_count })}
                         </Badge>
@@ -400,10 +400,10 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
             </MorphingDialogTitle>
 
             <MorphingDialogDescription className="flex-1 min-h-0">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 h-full min-h-0">
+                <div className="grid grid-cols-1 grid-rows-2 md:grid-cols-2 md:grid-rows-1 gap-4 h-full min-h-0">
                     {/* 左侧面板：实时分组控制 / 请求正文 */}
                     <div className="flex flex-col rounded-2xl border border-border bg-muted/30 overflow-hidden min-h-0">
-                        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-muted/50 pl-1 pr-3 md:pr-4">
+                        <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-muted/50 py-1 pl-1 pr-3 md:pr-4">
                             <Tabs value={leftTab} onValueChange={(value) => setLeftTab(value as 'request' | 'group')}>
                                 <TabsList variant="text" className="p-0">
                                     <TabsTrigger value="group" className="pr-0">
@@ -416,7 +416,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                 </TabsList>
                             </Tabs>
                             {leftTab === 'request' && (
-                                <div className="ml-auto flex items-center gap-1.5">
+                                <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
                                     {parsedRequestBody?.isJson && (
                                         <button
                                             type="button"
@@ -426,7 +426,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                 setRequestExpanded((current) => !current);
                                                 setRequestViewKey((current) => current + 1);
                                             }}
-                                            className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                         >
                                             {requestExpanded
                                                 ? <ChevronsDownUp className="size-3.5" />
@@ -436,7 +436,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                     {requestBody.data?.status !== 'evicted' && requestBody.data?.content && (
                                         <CopyIconButton
                                             text={requestBody.data.content}
-                                            className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                             copyIconClassName="size-3.5"
                                             checkIconClassName="size-3.5"
                                         />
@@ -468,7 +468,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                         <Loader2 className="size-5 animate-spin text-muted-foreground" />
                                     </div>
                                 ) : requestBody.error ? (
-                                    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive">
+                                    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive-text">
                                         <AlertCircle className="size-5" />
                                         <span>{t('detailUnavailable')}</span>
                                     </div>
@@ -485,6 +485,22 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                         viewKey={requestViewKey}
                                     />
                                 )
+                            ) : log.group_id > 0 && groupQuery.isLoading && !activeGroup ? (
+                                <div className="flex h-full items-center justify-center">
+                                    <Loader2 className="size-5 animate-spin text-muted-foreground" />
+                                </div>
+                            ) : log.group_id > 0 && groupQuery.error && !activeGroup ? (
+                                <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive-text">
+                                    <AlertCircle className="size-5" />
+                                    <span>{tCommon('loadFailed')}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => void groupQuery.refetch()}
+                                        className="rounded-lg border border-border px-2.5 py-1 text-foreground transition-colors hover:bg-muted"
+                                    >
+                                        {tCommon('retry')}
+                                    </button>
+                                </div>
                             ) : !activeGroup ? (
                                 <div className="flex h-full items-center justify-center px-4 text-xs text-muted-foreground">
                                     {t('groupUnavailable')}
@@ -555,7 +571,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
 
                     {/* 右侧面板：响应内容 / 调度轨迹 双 Tab（成功后仍可随时回溯所有失败与熔断轮次） */}
                     <div className="flex flex-col rounded-2xl border border-border bg-muted/30 overflow-hidden min-h-0">
-                        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-muted/50 pl-1 pr-3 md:pr-4">
+                        <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-muted/50 py-1 pl-1 pr-3 md:pr-4">
                             <Tabs value={rightTab} onValueChange={(value) => setRightTab(value as 'response' | 'attempts')}>
                                 <TabsList variant="text" className="p-0">
                                     <TabsTrigger value="response" className="pr-0">
@@ -578,7 +594,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                     </TabsTrigger>
                                 </TabsList>
                             </Tabs>
-                            <div className="ml-auto flex items-center gap-2">
+                            <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
                                 {log.status === 'running' && log.sending && activeGroup?.mode === 'manual' && (
                                     <button
                                         type="button"
@@ -590,7 +606,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                 toast.error(t('stopFailed'), { description: cause instanceof Error ? cause.message : undefined });
                                             }
                                         }}
-                                        className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
+                                        className="flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs text-destructive-text transition-colors hover:bg-destructive/10 disabled:opacity-50"
                                     >
                                         {stopRequest.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
                                         {t('stopRound')}
@@ -607,7 +623,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                 toast.error(t('cancelFailed'), { description: cause instanceof Error ? cause.message : undefined });
                                             }
                                         }}
-                                        className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
+                                        className="flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs text-destructive-text transition-colors hover:bg-destructive/10 disabled:opacity-50"
                                     >
                                         {stopRequest.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
                                         {t('cancelRequest')}
@@ -629,7 +645,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                     setResponseExpanded((current) => !current);
                                                     setResponseViewKey((current) => current + 1);
                                                 }}
-                                                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                             >
                                                 {responseExpanded
                                                     ? <ChevronsDownUp className="size-3.5" />
@@ -639,7 +655,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                         {responseBody.data?.status !== 'evicted' && responseBody.data?.content && (
                                             <CopyIconButton
                                                 text={responseBody.data.content}
-                                                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                                 copyIconClassName="size-3.5"
                                                 checkIconClassName="size-3.5"
                                             />
@@ -672,7 +688,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                         <Loader2 className="size-5 animate-spin text-muted-foreground" />
                                     </div>
                                 ) : attemptsQuery.error ? (
-                                    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive">
+                                    <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive-text">
                                         <AlertCircle className="size-5" />
                                         <span>{t('attemptsLoadFailed')}</span>
                                     </div>
@@ -727,7 +743,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                                 variant="outline"
                                                                 className={cn(
                                                                     'px-1.5 py-0 text-[10px]',
-                                                                    actionBadge.tone === 'red' && 'border-destructive/30 bg-destructive/10 text-destructive',
+                                                                    actionBadge.tone === 'red' && 'border-destructive/30 bg-destructive/10 text-destructive-text',
                                                                     actionBadge.tone === 'orange' && 'border-orange-500/30 bg-orange-500/10 text-orange-600 dark:text-orange-400',
                                                                     actionBadge.tone === 'green' && 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
                                                                     actionBadge.tone === 'muted' && 'border-border text-muted-foreground',
@@ -748,7 +764,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                         ) : errContent ? (
                                                             <CopyIconButton
                                                                 text={errContent}
-                                                                className="ml-auto p-1 rounded-md text-destructive/60 hover:text-destructive hover:bg-destructive/10 transition-colors"
+                                                                className="ml-auto p-1 rounded-md text-destructive-text/80 hover:text-destructive-text hover:bg-destructive/10 transition-colors"
                                                                 copyIconClassName="size-3.5"
                                                                 checkIconClassName="size-3.5"
                                                             />
@@ -767,7 +783,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                                         </div>
                                                     )}
                                                     {errContent && (
-                                                        <div className="text-[11px] leading-relaxed text-destructive/90 whitespace-pre-wrap wrap-break-word rounded-lg bg-destructive/5 border border-destructive/15 px-2.5 py-1.5">
+                                                        <div className="text-[11px] leading-relaxed text-destructive-text whitespace-pre-wrap wrap-break-word rounded-lg bg-destructive/5 border border-destructive/15 px-2.5 py-1.5">
                                                             {errContent}
                                                         </div>
                                                     )}
@@ -805,7 +821,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                     <Loader2 className="size-5 animate-spin text-muted-foreground" />
                                 </div>
                             ) : responseBody.error ? (
-                                <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive">
+                                <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-xs text-destructive-text">
                                     <AlertCircle className="size-5" />
                                     <span>{t('detailUnavailable')}</span>
                                 </div>
@@ -817,7 +833,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                             ) : (
                                 <>
                                     {requestFailed && errorText && (
-                                        <div className="m-3 mb-0 rounded-xl border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                                        <div className="m-3 mb-0 rounded-xl border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive-text">
                                             {log.cancel_reason ? `${formatCancelReason(log.cancel_reason, t)}: ` : ''}{errorText}
                                         </div>
                                     )}
@@ -835,7 +851,7 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
             </MorphingDialogDescription>
 
             <div className="flex w-full shrink-0 flex-wrap items-center gap-3 pt-4 mt-auto text-xs text-muted-foreground md:gap-4">
-                <LogMetrics log={log} now={now} brandColor={brandColor} variant="footer" />
+                <LogMetrics log={log} now={now} />
             </div>
         </MorphingDialogContent>
     );
@@ -847,7 +863,7 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
     const { isOpen } = useMorphingDialog();
     const [now, setNow] = useState(() => Date.now());
     const actualModel = log.target_model || log.model;
-    const { Icon, className: iconClassName, color: brandColor } = getModelIcon(actualModel);
+    const { Icon, className: iconClassName } = getModelIcon(actualModel);
     const requestRunning = log.status === 'running' || log.status === 'committed';
 
     // 仅在请求进行中或弹窗打开时按 500ms 刷新, 避免已完成日志持续触发重渲染。
@@ -923,8 +939,7 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                 <span className="shrink-0 text-xs text-muted-foreground/70"><span className="md:hidden">{PROTOCOL_LABELS[log.target_protocol]?.charAt(0) ?? '-'}</span><span className="hidden md:inline">{PROTOCOL_LABELS[log.target_protocol] ?? '-'}</span></span>
                                 <Badge
                                     variant="secondary"
-                                    className="shrink-0 text-xs px-1.5 py-0"
-                                    style={{ backgroundColor: `${brandColor}15`, color: brandColor }}
+                                    className="shrink-0 border border-border/60 text-xs px-1.5 py-0"
                                 >
                                     {log.target_channel_key || '-'}
                                 </Badge>
@@ -939,8 +954,8 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                 )}
                             </span>
                         </div>
-                        <div className="grid grid-cols-20 gap-x-4 gap-y-2 text-xs tabular-nums text-muted-foreground md:grid-cols-11">
-                            <LogMetrics log={log} now={now} brandColor={brandColor} variant="card" />
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs tabular-nums text-muted-foreground sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-11">
+                            <LogMetrics log={log} now={now} />
                         </div>
                         {banner && (
                             <div
@@ -954,7 +969,7 @@ function LogCardBody({ log }: { log: RelayLogOverview }) {
                                 <p
                                     className={cn(
                                         'text-xs line-clamp-1 whitespace-pre-line',
-                                        banner.tone === 'red' ? 'text-destructive' : 'text-orange-700 dark:text-orange-300',
+                                        banner.tone === 'red' ? 'text-destructive-text' : 'text-orange-700 dark:text-orange-300',
                                     )}
                                 >
                                     {banner.text}

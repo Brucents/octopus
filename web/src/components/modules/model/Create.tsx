@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { useCreateModel } from '@/api/model';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -36,12 +37,15 @@ export function CreateDialogContent() {
             onSuccess: () => {
                 setFormData({ name: '', input: '', output: '', cache_read: '', cache_write: '' });
                 setIsOpen(false);
-            }
+            },
+            onError: (error) => {
+                toast.error(error.message);
+            },
         });
     };
 
     return (
-        <div className="w-screen max-w-full md:max-w-xl">
+        <div className="w-[min(calc(100vw-2rem),36rem)] max-w-full min-h-0 overflow-y-auto">
             <MorphingDialogDescription>
                 <form onSubmit={handleSubmit}>
                     <FieldGroup className="gap-4">

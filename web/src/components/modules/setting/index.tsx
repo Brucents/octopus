@@ -11,7 +11,7 @@ import { SettingBackup } from './Backup';
 export function Setting() {
     return (
         <div className="h-full min-h-0 overflow-y-auto overscroll-contain rounded-t-3xl pb-24 md:pb-4">
-            <div className="columns-1 gap-4 md:columns-2 *:mb-4 *:break-inside-avoid">
+            <div className="columns-1 gap-4 lg:columns-2 *:mb-4 *:break-inside-avoid">
                 <SettingInfo />
                 <SettingAppearance />
                 <SettingAccount />

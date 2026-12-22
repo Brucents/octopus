@@ -46,7 +46,7 @@ export function ChannelActions() {
                 if (value === 'all' || value === 'enabled' || value === 'disabled') setFilter(value);
             }}
         >
-            <div className="w-screen max-w-full md:max-w-[48rem] flex flex-col">
+            <div className="w-[min(calc(100vw-2rem),48rem)] max-w-full flex flex-col">
                 <MorphingDialogDescription disableLayoutAnimation>
                     <ChannelForm />
                 </MorphingDialogDescription>

@@ -44,6 +44,7 @@ function eventTone(eventType: string): 'red' | 'orange' | 'green' | 'cyan' {
 
 export function HealthEventsPanel() {
     const t = useTranslations('log.health');
+    const tCommon = useTranslations('common');
     const [scope, setScope] = useState<'all' | 'node' | 'grant' | 'key'>('all');
     const [search, setSearch] = useState('');
     const { data, isLoading, isFetching, error, refetch } = useHealthEvents(
@@ -183,7 +184,7 @@ export function HealthEventsPanel() {
     return (
         <div className="flex h-full min-h-0 flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <div className="flex items-center gap-1 rounded-xl border border-border bg-card p-1">
+                <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1">
                     {(['all', 'node', 'grant', 'key'] as const).map((item) => (
                         <Button
                             key={item}
@@ -197,7 +198,7 @@ export function HealthEventsPanel() {
                         </Button>
                     ))}
                 </div>
-                <div className="relative flex-1 min-w-44 max-w-xs">
+                <div className="relative flex-1 min-w-40 max-w-xs">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
                         value={search}
@@ -220,21 +221,24 @@ export function HealthEventsPanel() {
             </div>
 
             {isLoading ? (
-                <div className="flex flex-1 items-center justify-center">
+                <div className="flex flex-1 items-center justify-center pb-24 md:pb-4">
                     <Loader2 className="size-6 animate-spin text-muted-foreground" />
                 </div>
             ) : error ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-destructive-text">
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-24 text-xs text-destructive-text md:pb-4">
                     <AlertTriangle className="size-5" />
                     <span>{t('loadFailed')}</span>
+                    <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg text-xs" onClick={() => void refetch()}>
+                        {tCommon('retry')}
+                    </Button>
                 </div>
             ) : events.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground">
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 pb-24 text-muted-foreground md:pb-4">
                     <Activity className="size-8" />
-                    <span className="text-sm">{t('empty')}</span>
+                    <span className="text-sm">{(data?.length ?? 0) > 0 && search.trim() ? tCommon('noMatches') : t('empty')}</span>
                 </div>
             ) : (
-                <div className="min-h-0 flex-1 overflow-y-auto space-y-2.5 pr-1">
+                <div className="min-h-0 flex-1 overflow-y-auto space-y-2.5 pb-24 pr-1 md:pb-4">
                     {events.map(renderEventCard)}
                 </div>
             )}

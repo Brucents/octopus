@@ -28,6 +28,7 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
     const editLayoutId = `edit-btn-${model.name}-${instanceId}`;
     const deleteLayoutId = `delete-btn-${model.name}-${instanceId}`;
     const cardRef = useRef<HTMLElement | null>(null);
+    const editButtonRef = useRef<HTMLButtonElement | null>(null);
     const [editValues, setEditValues] = useState(() => ({
         input: model.input.toString(),
         output: model.output.toString(),
@@ -38,28 +39,30 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
     const updateModel = useUpdateModel();
     const deleteModel = useDeleteModel();
 
-    const { Icon, className: iconClassName, color: brandColor } = useMemo(() => getModelIcon(model.name), [model.name]);
+    const { Icon, className: iconClassName } = useMemo(() => getModelIcon(model.name), [model.name]);
 
     const updateOverlayRect = useCallback(() => {
         const card = cardRef.current;
         if (!card) return;
         const rect = card.getBoundingClientRect();
-        const height = cachedEditOverlayHeight;
-        // 下方空间不足时改为向上弹出，避免最后一行弹层被视口底部截断
-        const flipUp = height > 0 && rect.top + height > window.innerHeight;
-        const top = flipUp
-            ? Math.min(Math.max(rect.bottom - height, 0), Math.max(window.innerHeight - height, 0))
-            : rect.top;
+        const height = cachedEditOverlayHeight || 220;
+        const margin = 8;
+        const flipUp = rect.top + height + margin > window.innerHeight;
+        const rawTop = flipUp ? rect.bottom - height : rect.top;
+        const top = Math.min(Math.max(rawTop, margin), Math.max(margin, window.innerHeight - height - margin));
+        const width = Math.min(rect.width, window.innerWidth - margin * 2);
+        const left = Math.min(Math.max(rect.left, margin), Math.max(margin, window.innerWidth - width - margin));
         setOverlayRect((prev) => {
-            if (prev && prev.top === top && prev.left === rect.left && prev.width === rect.width) {
+            if (prev && prev.top === top && prev.left === left && prev.width === width) {
                 return prev;
             }
-            return { top, left: rect.left, width: rect.width };
+            return { top, left, width };
         });
     }, []);
 
     const closeEdit = useCallback(() => {
         setIsEditOpen(false);
+        window.requestAnimationFrame(() => editButtonRef.current?.focus());
     }, []);
 
     const handleOverlayHeightChange = useCallback((height: number) => {
@@ -122,10 +125,22 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
     };
 
     useEffect(() => {
+        if (!confirmDelete) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setConfirmDelete(false);
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [confirmDelete]);
+
+    useEffect(() => {
         if (!isEditOpen) return;
 
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') closeEdit();
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeEdit();
+            }
         };
 
         updateOverlayRect();
@@ -165,31 +180,31 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
                 </Tooltip>
 
                 {isListLayout ? (
-                    <p className="flex items-center gap-2 overflow-hidden text-sm text-muted-foreground whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1">
-                            <ArrowDownToLine className="size-3.5 shrink-0" style={{ color: brandColor }} />
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground">
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                            <ArrowDownToLine className="size-3.5 shrink-0 text-primary" />
                             {t('card.inputCache')}
                             <span className="tabular-nums">{model.input.toFixed(2)}/{model.cache_read.toFixed(2)}$</span>
                         </span>
-                        <span className="text-muted-foreground/60">|</span>
-                        <span className="inline-flex items-center gap-1 overflow-hidden">
-                            <ArrowUpFromLine className="size-3.5 shrink-0" style={{ color: brandColor }} />
+                        <span className="hidden text-muted-foreground/60 sm:inline">|</span>
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                            <ArrowUpFromLine className="size-3.5 shrink-0 text-primary" />
                             {t('card.outputCache')}
-                            <span className="tabular-nums truncate">{model.output.toFixed(2)}/{model.cache_write.toFixed(2)}$</span>
+                            <span className="tabular-nums">{model.output.toFixed(2)}/{model.cache_write.toFixed(2)}$</span>
                         </span>
                     </p>
                 ) : (
                     <>
                         <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                            <ArrowDownToLine className="size-3.5" style={{ color: brandColor }} />
-                            {t('card.inputCache')}
-                            <span className="tabular-nums">{model.input.toFixed(2)}/{model.cache_read.toFixed(2)}$</span>
+                            <ArrowDownToLine className="size-3.5 shrink-0 text-primary" />
+                            <span className="truncate">{t('card.inputCache')}</span>
+                            <span className="shrink-0 tabular-nums">{model.input.toFixed(2)}/{model.cache_read.toFixed(2)}$</span>
                         </p>
 
                         <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                            <ArrowUpFromLine className="size-3.5" style={{ color: brandColor }} />
-                            {t('card.outputCache')}
-                            <span className="tabular-nums">{model.output.toFixed(2)}/{model.cache_write.toFixed(2)}$</span>
+                            <ArrowUpFromLine className="size-3.5 shrink-0 text-primary" />
+                            <span className="truncate">{t('card.outputCache')}</span>
+                            <span className="shrink-0 tabular-nums">{model.output.toFixed(2)}/{model.cache_write.toFixed(2)}$</span>
                         </p>
                     </>
                 )}
@@ -204,11 +219,14 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
                 )}
             >
                 <motion.button
+                    ref={editButtonRef}
                     layoutId={editLayoutId}
                     type="button"
+                    aria-label={t('card.edit')}
+                    title={t('card.edit')}
                     onClick={handleEditClick}
                     disabled={isEditOpen || confirmDelete}
-                    className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                    className="h-9 w-9 flex items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
                     <Pencil className="size-4" />
                 </motion.button>
@@ -216,6 +234,8 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
                 <motion.button
                     layoutId={deleteLayoutId}
                     type="button"
+                    aria-label={t('card.delete')}
+                    title={t('card.delete')}
                     onClick={handleDeleteClick}
                     disabled={isEditOpen || confirmDelete}
                     className="h-9 w-9 flex items-center justify-center rounded-lg bg-destructive/10 text-destructive-text transition-colors hover:bg-destructive hover:text-destructive-foreground disabled:opacity-50"
@@ -239,26 +259,36 @@ export const ModelItem = memo(function ModelItem({ model, layout = 'grid' }: Mod
                 ? createPortal(
                     <AnimatePresence onExitComplete={() => setOverlayRect(null)}>
                         {isEditOpen && overlayRect && (
-                            <div
-                                className="fixed z-[90]"
-                                style={{
-                                    top: `${overlayRect.top}px`,
-                                    left: `${overlayRect.left}px`,
-                                    width: `${overlayRect.width}px`,
-                                }}
-                            >
-                                <ModelEditOverlay
-                                    layoutId={editLayoutId}
-                                    onHeightChange={handleOverlayHeightChange}
-                                    modelName={model.name}
-                                    brandColor={brandColor}
-                                    editValues={editValues}
-                                    isPending={updateModel.isPending}
-                                    onChange={setEditValues}
-                                    onCancel={handleCancelEdit}
-                                    onSave={handleSaveEdit}
+                            <>
+                                <motion.div
+                                    key={`${editLayoutId}-backdrop`}
+                                    initial={{ opacity: 0 }}
+                                    animate={{ opacity: 1 }}
+                                    exit={{ opacity: 0 }}
+                                    onClick={() => { if (!updateModel.isPending) closeEdit(); }}
+                                    className="fixed inset-0 z-[85] bg-black/20 backdrop-blur-[1px]"
                                 />
-                            </div>
+                                <div
+                                    key={`${editLayoutId}-panel`}
+                                    className="fixed z-[90]"
+                                    style={{
+                                        top: `${overlayRect.top}px`,
+                                        left: `${overlayRect.left}px`,
+                                        width: `${overlayRect.width}px`,
+                                    }}
+                                >
+                                    <ModelEditOverlay
+                                        layoutId={editLayoutId}
+                                        onHeightChange={handleOverlayHeightChange}
+                                        modelName={model.name}
+                                        editValues={editValues}
+                                        isPending={updateModel.isPending}
+                                        onChange={setEditValues}
+                                        onCancel={handleCancelEdit}
+                                        onSave={handleSaveEdit}
+                                    />
+                                </div>
+                            </>
                         )}
                     </AnimatePresence>,
                     document.body

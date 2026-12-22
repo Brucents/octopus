@@ -93,16 +93,16 @@ export function SettingLLMPrice() {
     };
 
     return (
-        <div className="rounded-3xl border border-border bg-card p-6 space-y-5">
+        <div className="@container/card rounded-3xl border border-border bg-card p-6 space-y-5">
             <h2 className="text-lg font-bold text-card-foreground flex items-center gap-2">
-                <DollarSign className="h-5 w-5" />
+                <DollarSign className="h-5 w-5 shrink-0" />
                 {t('llmPrice.title')}
             </h2>
 
             {/* 更新间隔 */}
-            <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <Clock className="h-5 w-5 text-muted-foreground" />
+            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                    <Clock className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('llmPrice.updateInterval.label')}</span>
                 </div>
                 <Input
@@ -118,15 +118,15 @@ export function SettingLLMPrice() {
                         }
                     }}
                     placeholder={t('llmPrice.updateInterval.placeholder')}
-                    className="w-48 rounded-xl"
+                    className="w-full rounded-xl @md/card:w-48 @md/card:shrink-0"
                 />
             </div>
 
             {/* 手动更新 */}
-            <div className="flex items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-1">
                     <div className="flex items-center gap-3">
-                        <RefreshCw className="h-5 w-5 text-muted-foreground" />
+                        <RefreshCw className="h-5 w-5 shrink-0 text-muted-foreground" />
                         <span className="text-sm font-medium">{t('llmPrice.manualUpdate.label')}</span>
                     </div>
                     <span className="text-xs text-muted-foreground ml-8">
@@ -138,16 +138,16 @@ export function SettingLLMPrice() {
                     size="sm"
                     onClick={handleManualUpdate}
                     disabled={updatePrice.isPending}
-                    className="rounded-xl"
+                    className="shrink-0 rounded-xl"
                 >
                     {updatePrice.isPending ? t('llmPrice.manualUpdate.updating') : t('llmPrice.manualUpdate.button')}
                 </Button>
             </div>
 
             {/* 重建价格数据 */}
-            <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <DatabaseBackup className="h-5 w-5 text-muted-foreground" />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                    <DatabaseBackup className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('llmPrice.rebuild.label')}</span>
                 </div>
                 {!confirmRebuild ? (
