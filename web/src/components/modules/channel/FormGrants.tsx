@@ -144,21 +144,12 @@ export function FormGrants({ state, setState }: { state: ChannelFormState; setSt
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border">
-                <div className="flex shrink-0 flex-col border-b border-border bg-muted/30 px-3 py-1.5">
-                    <div className="flex items-center gap-1">
-                        <span className="flex-1" />
-                        <span title="OpenAI Chat" className="w-7 text-center text-[10px] font-medium text-muted-foreground">Chat</span>
-                        <span title="OpenAI Responses" className="w-7 text-center text-[10px] font-medium text-muted-foreground">Resp</span>
-                        <span title="Anthropic Messages" className="w-7 text-center text-[10px] font-medium text-muted-foreground">Msg</span>
-                        <span className="w-7" />
-                    </div>
-                    <div className="flex items-center gap-1 pt-0.5">
-                        <IconButton onClick={() => toggleModels(visibleModels, !allExpanded)} disabled={!visibleModels.length} className="size-5" tip={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')} aria-label={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')}>
-                            {allExpanded ? <ChevronsDownUp className="size-3.5" /> : <ChevronsUpDown className="size-3.5" />}
-                        </IconButton>
-                        <span className="ml-auto" />
-                        <GrantCells state={state} setState={setState} models={visibleModels} locked={state.protocols !== 0} remove={() => setState((prev) => ({ ...prev, models: [], modelProtocols: new Map(), grants: new Set() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
-                    </div>
+                <div className="flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-3 py-2">
+                    <IconButton onClick={() => toggleModels(visibleModels, !allExpanded)} disabled={!visibleModels.length} className="size-5" tip={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')} aria-label={allExpanded ? t('grantCollapseAll') : t('grantExpandAll')}>
+                        {allExpanded ? <ChevronsDownUp className="size-3.5" /> : <ChevronsUpDown className="size-3.5" />}
+                    </IconButton>
+                    <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">chat / response / message</span>
+                    <GrantCells state={state} setState={setState} models={visibleModels} locked={state.protocols !== 0} remove={() => setState((prev) => ({ ...prev, models: [], modelProtocols: new Map(), grants: new Set() }))} canRemove={state.models.length > 0} icon={Eraser} tip={t('grantClearAll')} />
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                     {visibleModels.length === 0 ? <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t(state.models.length ? 'modelNoMatches' : 'modelNoSelected')}</p> : visibleModels.map((modelName) => {

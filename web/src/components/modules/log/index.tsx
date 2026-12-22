@@ -1,25 +1,41 @@
 import { useMemo, useState } from 'react';
-import { Activity, Loader2, Logs, Search } from 'lucide-react';
+import { Activity, Loader2, Logs, RefreshCw, Search } from 'lucide-react';
 import { useTranslations } from 'use-intl';
-import { useLogs } from '@/api/log';
+import { useHealthEvents, useLogs } from '@/api/log';
 import { VirtualizedGrid } from '@/components/common/VirtualizedGrid';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
 import { LogCard } from './Item';
 import { HealthEventsPanel } from './HealthEventsPanel';
 
 type LogFilter = 'all' | 'retried' | 'failed' | 'active';
+type HealthEventScope = 'all' | 'node' | 'grant' | 'key';
+
+const HEALTH_EVENT_SCOPES: readonly HealthEventScope[] = ['all', 'node', 'grant', 'key'];
 
 // Log 展示进程内请求概览流及持久化的熔断/健康事件历史。
 export function Log() {
     const t = useTranslations('log');
     const [view, setView] = useState<'requests' | 'health'>('requests');
     const [filter, setFilter] = useState<LogFilter>('all');
-    const [search, setSearch] = useState('');
+    const [requestSearch, setRequestSearch] = useState('');
+    const [healthScope, setHealthScope] = useState<HealthEventScope>('all');
+    const [healthSearch, setHealthSearch] = useState('');
     const { logs, isLoading, error } = useLogs();
+    const {
+        data: healthEventsData,
+        isLoading: healthLoading,
+        isFetching: healthFetching,
+        error: healthError,
+        refetch: refetchHealthEvents,
+    } = useHealthEvents(
+        { scope: healthScope === 'all' ? undefined : healthScope, limit: 200 },
+        view === 'health',
+    );
 
     const filteredLogs = useMemo(() => {
-        const q = search.trim().toLowerCase();
+        const q = requestSearch.trim().toLowerCase();
         return logs.filter((log) => {
             if (filter === 'retried' && log.failed_attempt_count === 0) return false;
             if (filter === 'failed' && log.status !== 'failed' && log.status !== 'canceled') return false;
@@ -33,14 +49,32 @@ export function Log() {
                 || (log.error ?? '').toLowerCase().includes(q)
                 || (log.last_attempt_error ?? '').toLowerCase().includes(q);
         });
-    }, [logs, filter, search]);
+    }, [logs, filter, requestSearch]);
+
+    const filteredHealthEvents = useMemo(() => {
+        const list = healthEventsData ?? [];
+        const q = healthSearch.trim().toLowerCase();
+        if (!q) return list;
+        return list.filter((event) =>
+            event.group_name.toLowerCase().includes(q)
+            || event.channel_name.toLowerCase().includes(q)
+            || event.target_model.toLowerCase().includes(q)
+            || event.key_name.toLowerCase().includes(q)
+            || event.error_summary.toLowerCase().includes(q)
+            || event.trigger_request_id.toLowerCase().includes(q)
+            || event.decision_reason.toLowerCase().includes(q)
+        );
+    }, [healthEventsData, healthSearch]);
 
     const retriedCount = useMemo(() => logs.filter((item) => item.failed_attempt_count > 0).length, [logs]);
     const failedCount = useMemo(() => logs.filter((item) => item.status === 'failed' || item.status === 'canceled').length, [logs]);
 
+    const searchValue = view === 'requests' ? requestSearch : healthSearch;
+    const searchPlaceholder = view === 'requests' ? t('list.searchPlaceholder') : t('health.searchPlaceholder');
+
     return (
         <div className="flex h-full min-h-0 flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 min-h-[34px]">
                 <div className="flex items-center gap-1 rounded-xl border border-border bg-card p-1">
                     <Button
                         type="button"
@@ -64,9 +98,25 @@ export function Log() {
                     </Button>
                 </div>
 
-                {view === 'requests' && (
-                    <>
-                        <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1">
+                {view === 'health' && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void refetchHealthEvents()}
+                        disabled={healthFetching}
+                        className="ml-auto h-8 rounded-xl text-xs"
+                    >
+                        <RefreshCw className={cn('mr-1.5 size-3.5', healthFetching && 'animate-spin')} />
+                        {t('health.refresh')}
+                    </Button>
+                )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1">
+                    {view === 'requests' ? (
+                        <>
                             <Button type="button" size="xs" variant={filter === 'all' ? 'secondary' : 'ghost'} onClick={() => setFilter('all')} className="rounded-lg text-xs">
                                 {t('filters.all')} ({logs.length})
                             </Button>
@@ -79,23 +129,51 @@ export function Log() {
                             <Button type="button" size="xs" variant={filter === 'active' ? 'secondary' : 'ghost'} onClick={() => setFilter('active')} className="rounded-lg text-xs">
                                 {t('filters.active')}
                             </Button>
-                        </div>
-                        <div className="relative w-full sm:ml-auto sm:w-auto sm:min-w-44 sm:max-w-xs sm:flex-1">
-                            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                            <Input
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                                placeholder={t('list.searchPlaceholder')}
-                                className="h-8 rounded-xl pl-8 text-xs"
-                            />
-                        </div>
-                    </>
-                )}
+                        </>
+                    ) : (
+                        HEALTH_EVENT_SCOPES.map((item) => (
+                            <Button
+                                key={item}
+                                type="button"
+                                size="xs"
+                                variant={healthScope === item ? 'secondary' : 'ghost'}
+                                onClick={() => setHealthScope(item)}
+                                className="rounded-lg text-xs"
+                            >
+                                {t(`health.scopes.${item}`)}
+                            </Button>
+                        ))
+                    )}
+                </div>
+
+                <div className="relative w-full sm:ml-auto sm:w-60 lg:w-80 sm:shrink-0">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                        value={searchValue}
+                        onChange={(event) => {
+                            if (view === 'requests') {
+                                setRequestSearch(event.target.value);
+                            } else {
+                                setHealthSearch(event.target.value);
+                            }
+                        }}
+                        placeholder={searchPlaceholder}
+                        aria-label={searchPlaceholder}
+                        className="h-8 rounded-xl pl-8 text-xs md:text-xs"
+                    />
+                </div>
             </div>
 
             {view === 'health' ? (
                 <div className="min-h-0 flex-1">
-                    <HealthEventsPanel />
+                    <HealthEventsPanel
+                        events={filteredHealthEvents}
+                        totalCount={healthEventsData?.length ?? 0}
+                        hasSearch={Boolean(healthSearch.trim())}
+                        isLoading={healthLoading}
+                        error={healthError}
+                        onRetry={() => void refetchHealthEvents()}
+                    />
                 </div>
             ) : isLoading ? (
                 <div className="flex flex-1 items-center justify-center">

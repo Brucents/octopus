@@ -1,12 +1,19 @@
-import { useMemo, useState } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Clock, Loader2, RefreshCw, Search, ShieldAlert } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Clock, Loader2, ShieldAlert } from 'lucide-react';
 import { useTranslations } from 'use-intl';
-import { type RelayHealthEvent, useHealthEvents } from '@/api/log';
+import { type RelayHealthEvent } from '@/api/log';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { CopyIconButton } from '@/components/common/CopyButton';
 import { cn } from '@/lib/utils';
+
+interface HealthEventsPanelProps {
+    events: RelayHealthEvent[];
+    totalCount: number;
+    hasSearch: boolean;
+    isLoading: boolean;
+    error: Error | null;
+    onRetry: () => void;
+}
 
 function formatEventTime(ms: number) {
     if (!ms) return '--';
@@ -42,30 +49,16 @@ function eventTone(eventType: string): 'red' | 'orange' | 'green' | 'cyan' {
     }
 }
 
-export function HealthEventsPanel() {
+export function HealthEventsPanel({
+    events,
+    totalCount,
+    hasSearch,
+    isLoading,
+    error,
+    onRetry,
+}: HealthEventsPanelProps) {
     const t = useTranslations('log.health');
     const tCommon = useTranslations('common');
-    const [scope, setScope] = useState<'all' | 'node' | 'grant' | 'key'>('all');
-    const [search, setSearch] = useState('');
-    const { data, isLoading, isFetching, error, refetch } = useHealthEvents(
-        { scope: scope === 'all' ? undefined : scope, limit: 200 },
-        true,
-    );
-
-    const events = useMemo(() => {
-        const list = data ?? [];
-        const q = search.trim().toLowerCase();
-        if (!q) return list;
-        return list.filter((event) =>
-            event.group_name.toLowerCase().includes(q)
-            || event.channel_name.toLowerCase().includes(q)
-            || event.target_model.toLowerCase().includes(q)
-            || event.key_name.toLowerCase().includes(q)
-            || event.error_summary.toLowerCase().includes(q)
-            || event.trigger_request_id.toLowerCase().includes(q)
-            || event.decision_reason.toLowerCase().includes(q)
-        );
-    }, [data, search]);
 
     const formatType = (type: string) => {
         const keyMap: Record<string, string> = {
@@ -182,44 +175,7 @@ export function HealthEventsPanel() {
     };
 
     return (
-        <div className="flex h-full min-h-0 flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <div className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1">
-                    {(['all', 'node', 'grant', 'key'] as const).map((item) => (
-                        <Button
-                            key={item}
-                            type="button"
-                            size="xs"
-                            variant={scope === item ? 'secondary' : 'ghost'}
-                            onClick={() => setScope(item)}
-                            className="rounded-lg text-xs"
-                        >
-                            {t(`scopes.${item}`)}
-                        </Button>
-                    ))}
-                </div>
-                <div className="relative flex-1 min-w-40 max-w-xs">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                        placeholder={t('searchPlaceholder')}
-                        className="h-8 rounded-xl pl-8 text-xs"
-                    />
-                </div>
-                <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void refetch()}
-                    disabled={isFetching}
-                    className="ml-auto h-8 rounded-xl text-xs"
-                >
-                    <RefreshCw className={cn('mr-1.5 size-3.5', isFetching && 'animate-spin')} />
-                    {t('refresh')}
-                </Button>
-            </div>
-
+        <div className="flex h-full min-h-0 flex-col">
             {isLoading ? (
                 <div className="flex flex-1 items-center justify-center pb-24 md:pb-4">
                     <Loader2 className="size-6 animate-spin text-muted-foreground" />
@@ -228,14 +184,14 @@ export function HealthEventsPanel() {
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-24 text-xs text-destructive-text md:pb-4">
                     <AlertTriangle className="size-5" />
                     <span>{t('loadFailed')}</span>
-                    <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg text-xs" onClick={() => void refetch()}>
+                    <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg text-xs" onClick={onRetry}>
                         {tCommon('retry')}
                     </Button>
                 </div>
             ) : events.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 pb-24 text-muted-foreground md:pb-4">
                     <Activity className="size-8" />
-                    <span className="text-sm">{(data?.length ?? 0) > 0 && search.trim() ? tCommon('noMatches') : t('empty')}</span>
+                    <span className="text-sm">{totalCount > 0 && hasSearch ? tCommon('noMatches') : t('empty')}</span>
                 </div>
             ) : (
                 <div className="min-h-0 flex-1 overflow-y-auto space-y-2.5 pb-24 pr-1 md:pb-4">

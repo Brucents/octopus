@@ -546,7 +546,7 @@
             "empty": "No logs yet",
             "noMatches": "No matching request logs",
             "disconnected": "Log stream disconnected, reconnecting",
-            "searchPlaceholder": "Search model, channel, key, request ID or error"
+            "searchPlaceholder": "Search model, channel, ID or error"
         },
         "status": {
             "committed": "Responding"
@@ -612,7 +612,7 @@
                 "grant": "Grant Cooldowns",
                 "key": "Credential Issues"
             },
-            "searchPlaceholder": "Search group, channel, model, key, request ID or reason",
+            "searchPlaceholder": "Search group, channel, model or reason",
             "refresh": "Refresh",
             "loadFailed": "Failed to load health events",
             "empty": "No circuit or health events yet",

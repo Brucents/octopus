@@ -546,7 +546,7 @@
             "empty": "暫無日誌",
             "noMatches": "沒有符合條件的請求日誌",
             "disconnected": "日誌連線已中斷，正在重新連線",
-            "searchPlaceholder": "搜尋模型、渠道、Key、請求 ID 或錯誤"
+            "searchPlaceholder": "搜尋模型、渠道、請求 ID 或錯誤"
         },
         "status": {
             "committed": "回應中"
@@ -612,7 +612,7 @@
                 "grant": "授權冷卻",
                 "key": "憑證異常"
             },
-            "searchPlaceholder": "搜尋分組、渠道、模型、Key、請求 ID 或原因",
+            "searchPlaceholder": "搜尋分組、渠道、模型或原因",
             "refresh": "重新整理",
             "loadFailed": "載入健康事件失敗",
             "empty": "暫無熔斷或健康變更記錄",

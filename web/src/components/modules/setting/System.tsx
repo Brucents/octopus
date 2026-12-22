@@ -151,7 +151,7 @@ export function SettingSystem() {
             </h2>
 
             {/* 代理地址 */}
-            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+            <div className="flex flex-col gap-2 @[360px]/card:flex-row @[360px]/card:items-center @[360px]/card:justify-between @[360px]/card:gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                     <Globe className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('proxyUrl.label')}</span>
@@ -168,12 +168,12 @@ export function SettingSystem() {
                         }
                     }}
                     placeholder={t('proxyUrl.placeholder')}
-                    className="w-full rounded-xl @md/card:w-48 @md/card:shrink-0"
+                    className="w-full rounded-xl @[360px]/card:w-48 @[360px]/card:shrink-0"
                 />
             </div>
 
             {/* 统计保存周期 */}
-            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+            <div className="flex flex-col gap-2 @[360px]/card:flex-row @[360px]/card:items-center @[360px]/card:justify-between @[360px]/card:gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                     <Clock className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('statsSaveInterval.label')}</span>
@@ -191,12 +191,12 @@ export function SettingSystem() {
                         }
                     }}
                     placeholder={t('statsSaveInterval.placeholder')}
-                    className="w-full rounded-xl @md/card:w-48 @md/card:shrink-0"
+                    className="w-full rounded-xl @[360px]/card:w-48 @[360px]/card:shrink-0"
                 />
             </div>
 
             {/* 模型定时刷新 */}
-            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+            <div className="flex flex-col gap-2 @[360px]/card:flex-row @[360px]/card:items-center @[360px]/card:justify-between @[360px]/card:gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                     <RefreshCw className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('modelRefreshInterval.label')}</span>
@@ -229,12 +229,12 @@ export function SettingSystem() {
                         }
                     }}
                     placeholder={t('modelRefreshInterval.placeholder')}
-                    className="w-full rounded-xl @md/card:w-48 @md/card:shrink-0"
+                    className="w-full rounded-xl @[360px]/card:w-48 @[360px]/card:shrink-0"
                 />
             </div>
 
             {/* 全局模型过滤 */}
-            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+            <div className="flex flex-col gap-2 @[360px]/card:flex-row @[360px]/card:items-center @[360px]/card:justify-between @[360px]/card:gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                     <Filter className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('modelFilter.label')}</span>
@@ -265,12 +265,12 @@ export function SettingSystem() {
                         }
                     }}
                     placeholder={t('modelFilter.placeholder')}
-                    className="w-full rounded-xl @md/card:w-48 @md/card:shrink-0"
+                    className="w-full rounded-xl @[360px]/card:w-48 @[360px]/card:shrink-0"
                 />
             </div>
 
             {/* CORS 跨域白名单 */}
-            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+            <div className="flex flex-col gap-2 @[360px]/card:flex-row @[360px]/card:items-center @[360px]/card:justify-between @[360px]/card:gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                     <Shield className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('corsAllowOrigins.label')}</span>
@@ -295,7 +295,7 @@ export function SettingSystem() {
                     <PopoverTrigger asChild>
                         <button
                             type="button"
-                            className="border-input focus-visible:border-ring focus-visible:ring-ring/50 w-full min-h-9 rounded-xl border bg-transparent px-3 py-2 text-left text-sm shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] @md/card:w-48 @md/card:shrink-0"
+                            className="border-input focus-visible:border-ring focus-visible:ring-ring/50 w-full min-h-9 rounded-xl border bg-transparent px-3 py-2 text-left text-sm shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] @[360px]/card:w-48 @[360px]/card:shrink-0"
                         >
                             <span className={`block overflow-hidden text-ellipsis whitespace-nowrap ${corsAllowOriginsList.length === 0 ? 'text-muted-foreground' : ''}`}>
                                 {corsAllowOriginsDisplay}

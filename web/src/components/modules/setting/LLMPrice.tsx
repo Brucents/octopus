@@ -100,7 +100,7 @@ export function SettingLLMPrice() {
             </h2>
 
             {/* 更新间隔 */}
-            <div className="flex flex-col gap-2 @md/card:flex-row @md/card:items-center @md/card:justify-between @md/card:gap-4">
+            <div className="flex flex-col gap-2 @[360px]/card:flex-row @[360px]/card:items-center @[360px]/card:justify-between @[360px]/card:gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                     <Clock className="h-5 w-5 shrink-0 text-muted-foreground" />
                     <span className="text-sm font-medium">{t('llmPrice.updateInterval.label')}</span>
@@ -118,7 +118,7 @@ export function SettingLLMPrice() {
                         }
                     }}
                     placeholder={t('llmPrice.updateInterval.placeholder')}
-                    className="w-full rounded-xl @md/card:w-48 @md/card:shrink-0"
+                    className="w-full rounded-xl @[360px]/card:w-48 @[360px]/card:shrink-0"
                 />
             </div>
 

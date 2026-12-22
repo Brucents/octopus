@@ -546,7 +546,7 @@
             "empty": "暂无日志",
             "noMatches": "没有匹配的请求日志",
             "disconnected": "日志连接已断开，正在重连",
-            "searchPlaceholder": "搜索模型、渠道、Key、请求 ID 或报错"
+            "searchPlaceholder": "搜索模型、渠道、请求 ID 或报错"
         },
         "status": {
             "committed": "响应中"
@@ -612,7 +612,7 @@
                 "grant": "授权冷却",
                 "key": "凭据异常"
             },
-            "searchPlaceholder": "搜索分组、渠道、模型、Key、请求 ID 或原因",
+            "searchPlaceholder": "搜索分组、渠道、模型或原因",
             "refresh": "刷新",
             "loadFailed": "加载健康事件失败",
             "empty": "暂无熔断或健康变更记录",
