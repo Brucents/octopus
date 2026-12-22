@@ -21,7 +21,7 @@ import type { Locale } from '@/stores/setting';
 // 方言随模板给出: 它表达的是该服务商在标准协议之上的差异, 属于服务商固有属性, 由用户另选没有意义。
 export type ChannelPreset = {
     id: string;
-    label: string;
+    label: string | Record<Locale, string>;
     Icon: ComponentType<SvgIconProps>;
     iconClassName?: string; // 单色图标在深色主题下需反色。
     description: Record<Locale, string>; // 模板在不同界面语言下的说明。
@@ -31,6 +31,10 @@ export type ChannelPreset = {
     openai_response_path: string;
     anthropic_message_path: string;
 };
+
+export function getChannelPresetLabel(preset: ChannelPreset, locale: Locale): string {
+    return typeof preset.label === 'string' ? preset.label : preset.label[locale];
+}
 
 // 默认协议路径, 与后端 DDL 默认值一致。
 const CHAT = '/v1/chat/completions';
@@ -66,7 +70,9 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
         openai_chat_completion_path: CHAT, openai_response_path: RESP, anthropic_message_path: ANTH,
     },
     {
-        id: 'volcengine', label: '火山方舟', Icon: VolcengineIcon,
+        id: 'volcengine',
+        label: { zh_hans: '火山方舟', zh_hant: '火山方舟', en: 'Volcengine Ark' },
+        Icon: VolcengineIcon,
         description: {
             zh_hans: '火山引擎大模型服务平台', zh_hant: '火山引擎大模型服務平台', en: 'Volcengine Ark model service',
         },
@@ -75,7 +81,9 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
         openai_chat_completion_path: '/api/v3/chat/completions', openai_response_path: '/api/v3/responses', anthropic_message_path: '/api/compatible/v1/messages',
     },
     {
-        id: 'volcengine-coding-plan', label: '火山方舟 Coding Plan', Icon: VolcengineIcon,
+        id: 'volcengine-coding-plan',
+        label: { zh_hans: '火山方舟 Coding Plan', zh_hant: '火山方舟 Coding Plan', en: 'Volcengine Ark Coding Plan' },
+        Icon: VolcengineIcon,
         description: {
             zh_hans: '火山方舟编程套餐 API', zh_hant: '火山方舟編程套餐 API', en: 'Volcengine Ark Coding Plan API',
         },
@@ -111,7 +119,9 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
         openai_chat_completion_path: CHAT, openai_response_path: RESP, anthropic_message_path: ANTH,
     },
     {
-        id: 'dashscope', label: '通义千问', Icon: QwenIcon, iconClassName: 'brightness-0 dark:invert',
+        id: 'dashscope',
+        label: { zh_hans: '通义千问', zh_hant: '通義千問', en: 'Qwen' },
+        Icon: QwenIcon, iconClassName: 'brightness-0 dark:invert',
         description: {
             zh_hans: '阿里云通义千问 API', zh_hant: '阿里雲通義千問 API', en: 'Alibaba Cloud Qwen API',
         },
@@ -120,7 +130,9 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
         openai_chat_completion_path: '/compatible-mode/v1/chat/completions', openai_response_path: '/compatible-mode/v1/responses', anthropic_message_path: '/apps/anthropic/v1/messages',
     },
     {
-        id: 'qwen-token-plan', label: '通义千问 Token Plan', Icon: QwenIcon, iconClassName: 'brightness-0 dark:invert',
+        id: 'qwen-token-plan',
+        label: { zh_hans: '通义千问 Token Plan', zh_hant: '通義千問 Token Plan', en: 'Qwen Token Plan' },
+        Icon: QwenIcon, iconClassName: 'brightness-0 dark:invert',
         description: {
             zh_hans: '千问 Token Plan 专属 API', zh_hant: '千問 Token Plan 專屬 API', en: 'Qwen Token Plan API',
         },
@@ -147,7 +159,9 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
         openai_chat_completion_path: '/coding/v1/chat/completions', openai_response_path: '/coding/v1/responses', anthropic_message_path: '/coding/v1/messages',
     },
     {
-        id: 'zhipu', label: '智谱 GLM', Icon: ZhipuIcon,
+        id: 'zhipu',
+        label: { zh_hans: '智谱 GLM', zh_hant: '智譜 GLM', en: 'Zhipu GLM' },
+        Icon: ZhipuIcon,
         description: {
             zh_hans: '智谱 AI 大模型 API', zh_hant: '智譜 AI 大模型 API', en: 'Zhipu AI GLM API',
         },
@@ -156,7 +170,9 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
         openai_chat_completion_path: '/api/paas/v4/chat/completions', openai_response_path: '/api/v1/responses', anthropic_message_path: '/api/anthropic/v1/messages',
     },
     {
-        id: 'glm-coding-plan', label: '智谱 GLM Coding Plan', Icon: ZhipuIcon,
+        id: 'glm-coding-plan',
+        label: { zh_hans: '智谱 GLM Coding Plan', zh_hant: '智譜 GLM Coding Plan', en: 'Zhipu GLM Coding Plan' },
+        Icon: ZhipuIcon,
         description: {
             zh_hans: '智谱 GLM 编程套餐 API', zh_hant: '智譜 GLM 編程套餐 API', en: 'Zhipu GLM Coding Plan API',
         },

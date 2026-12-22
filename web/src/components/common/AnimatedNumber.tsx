@@ -6,22 +6,47 @@ interface AnimatedNumberProps {
     duration?: number;
 }
 
+function getPrefersReducedMotion(): boolean {
+    return typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function AnimatedNumber({ value, duration = 800 }: AnimatedNumberProps) {
-    const [displayValue, setDisplayValue] = useState(0);
-    const prevValueRef = useRef(0);
+    const isPlaceholder = value === undefined || value === null || value === '-';
+    const numericValue = isPlaceholder
+        ? null
+        : typeof value === 'string'
+            ? parseFloat(value.replace(/,/g, ''))
+            : value;
+    const isValidNumber = numericValue !== null && !Number.isNaN(numericValue);
+
+    const [displayValue, setDisplayValue] = useState(() => (isValidNumber ? numericValue : 0));
+    const [prefersReducedMotion, setPrefersReducedMotion] = useState(getPrefersReducedMotion);
+    const prevValueRef = useRef(isValidNumber ? numericValue : 0);
 
     useEffect(() => {
-        if (value === undefined || value === null || value === '-') {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const handleChange = (event: MediaQueryListEvent) => setPrefersReducedMotion(event.matches);
+        mediaQuery.addEventListener('change', handleChange);
+        return () => mediaQuery.removeEventListener('change', handleChange);
+    }, []);
+
+    useEffect(() => {
+        if (!isValidNumber || numericValue === null) {
             prevValueRef.current = 0;
             return;
         }
 
-        const numericValue = typeof value === 'string'
-            ? parseFloat(value.replace(/,/g, ''))
-            : value;
-
-        if (isNaN(numericValue)) {
+        if (prefersReducedMotion) {
+            prevValueRef.current = numericValue;
             return;
+        }
+
+        if (prevValueRef.current === numericValue) {
+            const rafId = requestAnimationFrame(() => setDisplayValue(numericValue));
+            return () => cancelAnimationFrame(rafId);
         }
 
         const controls = animate(prevValueRef.current, numericValue, {
@@ -30,23 +55,30 @@ export function AnimatedNumber({ value, duration = 800 }: AnimatedNumberProps) {
             onUpdate: (latest) => {
                 setDisplayValue(latest);
                 prevValueRef.current = latest;
-            }
+            },
         });
 
         return () => controls.stop();
-    }, [value, duration]);
+    }, [isValidNumber, numericValue, duration, prefersReducedMotion]);
 
-    if (value === undefined || value === null) {
-        return <span>-</span>;
+    if (isPlaceholder) {
+        return <span className="tabular-nums">-</span>;
     }
 
-    const shouldShowDecimals = typeof value === 'string' && value.includes('.');
+    if (!isValidNumber || numericValue === null) {
+        return <span className="tabular-nums">{String(value)}</span>;
+    }
+
+    const shownValue = prefersReducedMotion ? numericValue : displayValue;
+    const shouldShowDecimals = typeof value === 'string'
+        ? value.includes('.')
+        : !Number.isInteger(value);
     const decimalPlaces = shouldShowDecimals ? 2 : 0;
 
-    const formattedValue = displayValue.toLocaleString('en-US', {
+    const formattedValue = shownValue.toLocaleString('en-US', {
         minimumFractionDigits: decimalPlaces,
-        maximumFractionDigits: decimalPlaces
+        maximumFractionDigits: decimalPlaces,
     });
 
-    return <span>{formattedValue}</span>;
+    return <span className="tabular-nums">{formattedValue}</span>;
 }

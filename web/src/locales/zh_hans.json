@@ -19,7 +19,7 @@
             "apikey": "密钥登录"
         },
         "error": {
-            "generic": "登录失败,请检查登录凭据",
+            "generic": "登录失败，请检查登录凭据",
             "invalidCredentials": "用户名或密码错误",
             "required": "请输入用户名和密码",
             "apikeyRequired": "请输入 API 密钥",
@@ -379,6 +379,8 @@
         },
         "detail": {
             "actions": {
+                "edit": "编辑",
+                "delete": "删除",
                 "cancel": "取消",
                 "save": "保存",
                 "confirmDelete": "确认删除"

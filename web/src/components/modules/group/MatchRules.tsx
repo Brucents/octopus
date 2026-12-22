@@ -240,7 +240,7 @@ function PreviewNode({ node, previousIds, removed = false }: { node: MemberNode;
         <div className={cn('rounded-lg', removed ? 'bg-destructive/5' : 'bg-background')}>
             <div className="flex items-center gap-2 px-2.5 py-2">
                 {single ? <MemberInfo member={node.members[0]} /> : <NodeInfo node={node} />}
-                {removed ? <span className="text-xs text-destructive-text">{t('removed')}</span>
+                {removed ? <span className="shrink-0 text-xs text-destructive-text">{t('removed')}</span>
                     : added > 0 && <span className="shrink-0 text-[10px] text-green-600 dark:text-green-400">{single ? t('added') : t('addedKeys', { count: added })}</span>}
                 {!single && <Button type="button" variant="ghost" size="xs" className="h-6 gap-0.5 px-1 text-[10px]"
                     aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
@@ -250,8 +250,8 @@ function PreviewNode({ node, previousIds, removed = false }: { node: MemberNode;
             {!single && expanded && <div className="max-h-56 space-y-1 overflow-y-auto border-t border-border/40 px-3 py-1.5">
                 {node.members.map((member) => <div key={member.id} className="flex items-center gap-2 text-xs">
                     <span className="min-w-0 flex-1 truncate text-muted-foreground" title={member.key_name}>{member.key_name}</span>
-                    {removed ? <span className="text-destructive-text">{t('removed')}</span>
-                        : !previousIds.has(member.id) && <span className="text-green-600 dark:text-green-400">{t('added')}</span>}
+                    {removed ? <span className="shrink-0 text-destructive-text">{t('removed')}</span>
+                        : !previousIds.has(member.id) && <span className="shrink-0 text-green-600 dark:text-green-400">{t('added')}</span>}
                 </div>)}
             </div>}
         </div>

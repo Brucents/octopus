@@ -7,7 +7,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip
 // 不走 Button: 那里的 ghost 变体自带背景与内边距, 用它反而要多写三个类去抵消,
 // 且其基础样式含 transition-all, 会与 asChild 承载的 motion 元素争夺 transform。
 // 默认悬浮变亮, 删除类按钮传 hover:text-destructive 覆盖; 尺寸由调用方给出。
-export function IconButton({ tip, asChild, className, ...props }: ComponentProps<'button'> & {
+export function IconButton({ tip, asChild, className, 'aria-label': ariaLabel, ...props }: ComponentProps<'button'> & {
     tip?: string; // 为空则不套 Tooltip。
     asChild?: boolean; // 由子元素出标签, 用于承载 motion 元素或自带按钮的组件。
 }) {
@@ -15,6 +15,7 @@ export function IconButton({ tip, asChild, className, ...props }: ComponentProps
     const button = (
         <Comp
             type={asChild ? undefined : 'button'}
+            aria-label={ariaLabel ?? tip}
             className={cn(
                 'inline-flex items-center justify-center text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
                 className,

@@ -231,7 +231,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                     <MorphingDialog>
                         {/* trigger 自身渲染 motion.div 承担弹窗形变, 故由它出元素, IconButton 只补样式。 */}
                         <IconButton asChild className="size-7">
-                            <MorphingDialogTrigger>
+                            <MorphingDialogTrigger aria-label={t('detail.actions.edit')} title={t('detail.actions.edit')}>
                                 <Pencil className="size-4" />
                             </MorphingDialogTrigger>
                         </IconButton>
@@ -239,7 +239,7 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                         <MorphingDialogContainer>
                             <MorphingDialogContent
                                 dismissOnClickOutside={false}
-                                className="relative w-[min(calc(100vw-2rem),56rem)] h-[min(calc(100vh-3rem),45rem)] bg-card text-card-foreground px-6 py-4 rounded-3xl flex flex-col overflow-hidden"
+                                className="relative w-[min(calc(100vw-2rem),56rem)] h-[min(calc(100dvh-3rem),45rem)] bg-card text-card-foreground px-6 py-4 rounded-3xl flex flex-col overflow-hidden"
                             >
                                 <EditDialogContent
                                     group={group}
@@ -263,7 +263,13 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                     {/* asChild 保留 motion.button: 它与确认态共享 layoutId, 换成普通按钮会丢掉形变动画。 */}
                     {!confirmDelete && (
                         <IconButton asChild className="size-7 hover:text-destructive-text">
-                            <motion.button layoutId={`delete-btn-group-${group.id}`} type="button" onClick={() => setConfirmDelete(true)}>
+                            <motion.button
+                                layoutId={`delete-btn-group-${group.id}`}
+                                type="button"
+                                aria-label={t('detail.actions.delete')}
+                                title={t('detail.actions.delete')}
+                                onClick={() => setConfirmDelete(true)}
+                            >
                                 <Trash2 className="size-4" />
                             </motion.button>
                         </IconButton>
@@ -273,7 +279,13 @@ export const GroupCard = memo(function GroupCard({ group, now }: { group: Group;
                 <AnimatePresence>
                     {confirmDelete && (
                         <motion.div layoutId={`delete-btn-group-${group.id}`} className="absolute inset-0 flex items-center justify-center gap-2 bg-destructive p-2 rounded-xl" transition={{ type: 'spring', stiffness: 400, damping: 30 }}>
-                            <button type="button" onClick={() => setConfirmDelete(false)} className="flex h-7 w-7 items-center justify-center rounded-lg bg-destructive-foreground/20 text-destructive-foreground transition-all hover:bg-destructive-foreground/30 active:scale-95">
+                            <button
+                                type="button"
+                                aria-label={t('detail.actions.cancel')}
+                                title={t('detail.actions.cancel')}
+                                onClick={() => setConfirmDelete(false)}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg bg-destructive-foreground/20 text-destructive-foreground transition-all hover:bg-destructive-foreground/30 active:scale-95"
+                            >
                                 <X className="size-4" />
                             </button>
                             <button type="button" onClick={() => deleteGroup.mutate(group.id, { onSuccess: () => toast.success(t('toast.deleted')) })} disabled={deleteGroup.isPending} className="flex-1 h-7 flex items-center justify-center gap-2 rounded-lg bg-destructive-foreground text-destructive text-sm font-semibold transition-all hover:bg-destructive-foreground/90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed">

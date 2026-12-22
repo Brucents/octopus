@@ -6,7 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useLogin } from "@/api/user"
 import { useAPIKeyLogin } from "@/api/apikey"
 import { ApiError } from "@/api/client"
@@ -321,21 +321,26 @@ export function LoginForm() {
                     >
                       {t('trustDevice')}
                     </FieldLabel>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
+                    <Popover>
+                      <PopoverTrigger asChild>
                         <button
                           type="button"
                           disabled={isPending}
                           aria-label={t('trustDeviceHelp')}
-                          className="inline-flex shrink-0 cursor-help items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                          className="-ml-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                         >
                           <HelpCircle className="size-3.5" />
                         </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="top" sideOffset={6} className="max-w-64">
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="top"
+                        align="center"
+                        sideOffset={6}
+                        className="w-64 rounded-xl p-3 text-xs leading-relaxed text-popover-foreground"
+                      >
                         {t('trustDeviceHelp')}
-                      </TooltipContent>
-                    </Tooltip>
+                      </PopoverContent>
+                    </Popover>
                   </div>
                 </Field>
               </TabsContent>

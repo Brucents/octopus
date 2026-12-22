@@ -379,6 +379,8 @@
         },
         "detail": {
             "actions": {
+                "edit": "Edit",
+                "delete": "Delete",
                 "cancel": "Cancel",
                 "save": "Save",
                 "confirmDelete": "Confirm Delete"

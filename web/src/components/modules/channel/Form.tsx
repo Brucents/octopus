@@ -10,7 +10,7 @@ import {
     useUpdateChannel,
 } from '@/api/channel';
 import { ApiError } from '@/api/client';
-import { CHANNEL_PRESETS, type ChannelPreset } from '@/lib/channel-presets';
+import { CHANNEL_PRESETS, getChannelPresetLabel, type ChannelPreset } from '@/lib/channel-presets';
 import { useMorphingDialog } from '@/components/ui/morphing-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -134,7 +134,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
     const applyPreset = (preset: ChannelPreset) => {
         setState({
             ...state,
-            name: state.name || preset.label,
+            name: state.name || getChannelPresetLabel(preset, locale),
             dialect: preset.dialect,
             base_url: preset.base_url,
             openai_chat_completion_path: preset.openai_chat_completion_path,
@@ -253,7 +253,7 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                                 >
                                     <preset.Icon className={`size-7 shrink-0 ${preset.iconClassName ?? ''}`} />
                                     <span className="min-w-0 text-left">
-                                        <span className="block truncate text-lg font-semibold">{preset.label}</span>
+                                        <span className="block truncate text-lg font-semibold">{getChannelPresetLabel(preset, locale)}</span>
                                         <span className="block truncate text-xs text-muted-foreground">{preset.description[locale]}</span>
                                     </span>
                                 </button>
@@ -403,18 +403,23 @@ function ChannelFormFields({ channel, onBack, onReload }: {
                                 )}
                                 {state.custom_header.map((header, idx) => (
                                     <div key={idx} className="flex items-center gap-2">
-                                        {(['header_key', 'header_value'] as const).map((field) => (
-                                            <Input
-                                                key={field}
-                                                value={header[field]}
-                                                onChange={(e) => setState({
-                                                    ...state,
-                                                    custom_header: state.custom_header.map((h, i) =>
-                                                        i === idx ? { ...h, [field]: e.target.value } : h),
-                                                })}
-                                                className="rounded-xl flex-1"
-                                            />
-                                        ))}
+                                        {(['header_key', 'header_value'] as const).map((field) => {
+                                            const fieldLabel = t(field === 'header_key' ? 'customHeaderKey' : 'customHeaderValue');
+                                            return (
+                                                <Input
+                                                    key={field}
+                                                    value={header[field]}
+                                                    aria-label={fieldLabel}
+                                                    placeholder={fieldLabel}
+                                                    onChange={(e) => setState({
+                                                        ...state,
+                                                        custom_header: state.custom_header.map((h, i) =>
+                                                            i === idx ? { ...h, [field]: e.target.value } : h),
+                                                    })}
+                                                    className="rounded-xl flex-1"
+                                                />
+                                            );
+                                        })}
                                         <IconButton
                                             onClick={() => setState({
                                                 ...state,
