@@ -7,6 +7,8 @@ import {
     ArrowUpFromLine,
     Brain,
     CheckCircle2,
+    ChevronsDownUp,
+    ChevronsUpDown,
     Clock,
     Cpu,
     Database,
@@ -196,19 +198,71 @@ function LogMetrics({ log, now, brandColor, variant }: { log: RelayLogOverview; 
     ));
 }
 
-// JsonContent 渲染请求或响应正文, 能解析为 JSON 时使用折叠视图, 否则按纯文本展示。
-function JsonContent({ content, fallbackText }: { content: string | object | undefined; fallbackText: string }) {
+type ParsedJsonPayload =
+    | { isJson: true; data: object }
+    | { isJson: false; data: string };
+
+const DATA_BASE64_PATTERN = /data:([a-zA-Z0-9.+/-]+)?(?:;[^,;\s"']*)?;base64,([A-Za-z0-9+/=_-]{256,})/gi;
+const NAMED_BASE64_PATTERN = /("(?:b64_json|data|file_data)"\s*:\s*")([A-Za-z0-9+/=_-]{1024,})("?)/gi;
+
+function formatPayloadBytes(bytes: number): string {
+    if (bytes >= 1 << 20) return `${(bytes / (1 << 20)).toFixed(1)} MiB`;
+    if (bytes >= 1 << 10) return `${(bytes / (1 << 10)).toFixed(1)} KiB`;
+    return `${bytes} B`;
+}
+
+// foldPlainTextBase64 在纯文本降级视图中折叠内嵌的超长 base64 片段，避免刷屏与渲染卡顿。
+function foldPlainTextBase64(text: string): string {
+    return text
+        .replace(DATA_BASE64_PATTERN, (full, mime?: string) => {
+            const label = mime ? `data:${mime};base64` : 'data:base64';
+            return `[omitted ${label}, ${formatPayloadBytes(full.length)}]`;
+        })
+        .replace(NAMED_BASE64_PATTERN, (_full, prefix: string, payload: string, suffix: string) =>
+            `${prefix}[omitted base64, ${formatPayloadBytes(payload.length)}]${suffix}`,
+        );
+}
+
+// parsePayloadContent 判断正文是否可作为对象/数组交由 JSON 折叠视图展示。
+function parsePayloadContent(content: string | object | undefined): ParsedJsonPayload | null {
+    if (content === undefined || content === '') return null;
+    if (typeof content !== 'string') return { isJson: true, data: content };
+    try {
+        const value: unknown = JSON.parse(content);
+        if (typeof value === 'object' && value !== null) {
+            return { isJson: true, data: value };
+        }
+        return { isJson: false, data: content };
+    } catch {
+        return { isJson: false, data: content };
+    }
+}
+
+// JsonContent 渲染请求或响应正文, 能解析为 JSON 时使用折叠视图, 否则按折叠 base64 后的纯文本展示。
+function JsonContent({
+    content,
+    parsed: externalParsed,
+    fallbackText,
+    expanded = false,
+    viewKey = 0,
+}: {
+    content?: string | object;
+    parsed?: ParsedJsonPayload | null;
+    fallbackText: string;
+    expanded?: boolean;
+    viewKey?: number;
+}) {
     const { resolvedTheme } = useTheme();
 
-    const parsed = useMemo(() => {
-        if (content === undefined || content === '') return null;
-        if (typeof content !== 'string') return { isJson: true, data: content };
-        try {
-            return { isJson: true, data: JSON.parse(content) as object };
-        } catch {
-            return { isJson: false, data: content };
-        }
-    }, [content]);
+    const parsed = useMemo(
+        () => (externalParsed !== undefined ? externalParsed : parsePayloadContent(content)),
+        [content, externalParsed],
+    );
+
+    const plainText = useMemo(
+        () => (parsed && !parsed.isJson ? foldPlainTextBase64(parsed.data) : ''),
+        [parsed],
+    );
 
     if (!parsed) {
         return (
@@ -221,7 +275,7 @@ function JsonContent({ content, fallbackText }: { content: string | object | und
     if (!parsed.isJson) {
         return (
             <pre className="p-4 text-xs text-muted-foreground whitespace-pre-wrap wrap-break-word font-mono leading-relaxed animate-in fade-in duration-200">
-                {parsed.data as string}
+                {plainText}
             </pre>
         );
     }
@@ -229,7 +283,8 @@ function JsonContent({ content, fallbackText }: { content: string | object | und
     return (
         <div className="p-4 animate-in fade-in duration-200">
             <JsonView
-                value={parsed.data as object}
+                key={viewKey}
+                value={parsed.data}
                 style={{
                     ...(resolvedTheme === 'dark' ? githubDarkTheme : githubLightTheme),
                     fontSize: '12px',
@@ -237,8 +292,8 @@ function JsonContent({ content, fallbackText }: { content: string | object | und
                     backgroundColor: 'transparent',
                 }}
                 displayDataTypes={false}
-                displayObjectSize={false}
-                collapsed={false}
+                displayObjectSize
+                collapsed={expanded ? false : 2}
             />
         </div>
     );
@@ -256,11 +311,23 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
     );
     const [detailReady, setDetailReady] = useState(false);
     const [switchingItemId, setSwitchingItemId] = useState<number | null>(null);
+    const [requestExpanded, setRequestExpanded] = useState(false);
+    const [requestViewKey, setRequestViewKey] = useState(0);
+    const [responseExpanded, setResponseExpanded] = useState(false);
+    const [responseViewKey, setResponseViewKey] = useState(0);
 
     const requestBody = useLogRequestBody(log.request_id, detailReady && leftTab === 'request');
     const canFetchResponseBody = detailReady && rightTab === 'response'
         && (log.status === 'success' || log.has_response_body);
     const responseBody = useLogResponseBody(log.request_id, log.detail_revision, canFetchResponseBody);
+    const parsedRequestBody = useMemo(
+        () => (requestBody.data?.status === 'evicted' ? null : parsePayloadContent(requestBody.data?.content)),
+        [requestBody.data?.content, requestBody.data?.status],
+    );
+    const parsedResponseBody = useMemo(
+        () => (responseBody.data?.status === 'evicted' ? null : parsePayloadContent(responseBody.data?.content)),
+        [responseBody.data?.content, responseBody.data?.status],
+    );
     const attemptsQuery = useLogAttempts(log.request_id, log.detail_revision, detailReady && rightTab === 'attempts');
     const { data: activeGroup } = useGroup(log.group_id, detailReady, detailReady);
     const updateActiveItem = useUpdateGroup();
@@ -350,6 +417,30 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                             </Tabs>
                             {leftTab === 'request' && (
                                 <div className="ml-auto flex items-center gap-1.5">
+                                    {parsedRequestBody?.isJson && (
+                                        <button
+                                            type="button"
+                                            title={requestExpanded ? t('collapseDeep') : t('expandAll')}
+                                            aria-label={requestExpanded ? t('collapseDeep') : t('expandAll')}
+                                            onClick={() => {
+                                                setRequestExpanded((current) => !current);
+                                                setRequestViewKey((current) => current + 1);
+                                            }}
+                                            className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                        >
+                                            {requestExpanded
+                                                ? <ChevronsDownUp className="size-3.5" />
+                                                : <ChevronsUpDown className="size-3.5" />}
+                                        </button>
+                                    )}
+                                    {requestBody.data?.status !== 'evicted' && requestBody.data?.content && (
+                                        <CopyIconButton
+                                            text={requestBody.data.content}
+                                            className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                            copyIconClassName="size-3.5"
+                                            checkIconClassName="size-3.5"
+                                        />
+                                    )}
                                     {log.request_body_status === 'truncated' && (
                                         <Badge variant="outline" className="text-[10px] border-orange-500/30 text-orange-600 dark:text-orange-400">
                                             {t('payloadTruncated')}
@@ -387,7 +478,12 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                         <span>{t('payloadEvictedHint')}</span>
                                     </div>
                                 ) : (
-                                    <JsonContent content={requestBody.data?.content} fallbackText={t('noRequestContent')} />
+                                    <JsonContent
+                                        parsed={parsedRequestBody}
+                                        fallbackText={t('noRequestContent')}
+                                        expanded={requestExpanded}
+                                        viewKey={requestViewKey}
+                                    />
                                 )
                             ) : !activeGroup ? (
                                 <div className="flex h-full items-center justify-center px-4 text-xs text-muted-foreground">
@@ -524,6 +620,30 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                 )}
                                 {rightTab === 'response' && !requestActive && (log.status === 'success' || log.has_response_body) && (
                                     <>
+                                        {parsedResponseBody?.isJson && (
+                                            <button
+                                                type="button"
+                                                title={responseExpanded ? t('collapseDeep') : t('expandAll')}
+                                                aria-label={responseExpanded ? t('collapseDeep') : t('expandAll')}
+                                                onClick={() => {
+                                                    setResponseExpanded((current) => !current);
+                                                    setResponseViewKey((current) => current + 1);
+                                                }}
+                                                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                            >
+                                                {responseExpanded
+                                                    ? <ChevronsDownUp className="size-3.5" />
+                                                    : <ChevronsUpDown className="size-3.5" />}
+                                            </button>
+                                        )}
+                                        {responseBody.data?.status !== 'evicted' && responseBody.data?.content && (
+                                            <CopyIconButton
+                                                text={responseBody.data.content}
+                                                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                                                copyIconClassName="size-3.5"
+                                                checkIconClassName="size-3.5"
+                                            />
+                                        )}
                                         {log.response_body_status === 'partial' && (
                                             <Badge variant="outline" className="text-[10px] border-orange-500/30 text-orange-600 dark:text-orange-400">
                                                 {t('payloadPartial')}
@@ -701,7 +821,12 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
                                             {log.cancel_reason ? `${formatCancelReason(log.cancel_reason, t)}: ` : ''}{errorText}
                                         </div>
                                     )}
-                                    <JsonContent content={responseBody.data?.content} fallbackText={t('noResponseContent')} />
+                                    <JsonContent
+                                        parsed={parsedResponseBody}
+                                        fallbackText={t('noResponseContent')}
+                                        expanded={responseExpanded}
+                                        viewKey={responseViewKey}
+                                    />
                                 </>
                             )}
                         </div>

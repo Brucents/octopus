@@ -557,6 +557,8 @@
             "payloadTruncated": "已截斷",
             "payloadEvicted": "已回收",
             "payloadEvictedHint": "正文因超出記憶體預算已被回收，請求摘要與調度軌跡仍完整保留。",
+            "expandAll": "全部展開",
+            "collapseDeep": "折疊深層節點",
             "stopRound": "取消目前輪次",
             "stopFailed": "取消目前輪次失敗",
             "cancelRequest": "取消目前請求",

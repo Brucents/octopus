@@ -557,6 +557,8 @@
             "payloadTruncated": "Truncated",
             "payloadEvicted": "Evicted",
             "payloadEvictedHint": "Payload was evicted due to memory budget; request summary and dispatch trace remain available.",
+            "expandAll": "Expand all",
+            "collapseDeep": "Collapse nested nodes",
             "stopRound": "Cancel Current Round",
             "stopFailed": "Failed to cancel current round",
             "cancelRequest": "Cancel Current Request",

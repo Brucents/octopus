@@ -271,7 +271,7 @@ func newRequestState(ctx context.Context, modelName, reasoningEffort string, gro
 		}
 	}
 
-	reqBody, reqTruncated := truncatePayloadUTF8(body, maxPayloadBytes)
+	reqBody, reqTruncated := compactPayloadForLog(body, maxPayloadBytes)
 	reqBodyStatus := "empty"
 	if len(reqBody) > 0 {
 		reqBodyStatus = "available"
@@ -717,6 +717,14 @@ type requestStatsInput struct {
 }
 
 func (r *RequestState) finalize(status Status, errSummary, cancelReason, responseBody string, partialResponse bool, usage *llm.Usage, usageStatus string, attemptUpdate attemptFinishInput) requestStatsInput {
+	var (
+		compactedResponseBody string
+		responseBodyTruncated bool
+	)
+	if responseBody != "" {
+		compactedResponseBody, responseBodyTruncated = compactPayloadForLog(responseBody, maxPayloadBytes)
+	}
+
 	mu.Lock()
 	if r.finalized {
 		mu.Unlock()
@@ -744,7 +752,7 @@ func (r *RequestState) finalize(status Status, errSummary, cancelReason, respons
 	}
 
 	if responseBody != "" {
-		body, truncated := truncatePayloadUTF8(responseBody, maxPayloadBytes)
+		body, truncated := compactedResponseBody, responseBodyTruncated
 		totalPayloadSize -= r.responseBodyBytes
 		r.responseBody = body
 		r.responseBodyBytes = len(body)
