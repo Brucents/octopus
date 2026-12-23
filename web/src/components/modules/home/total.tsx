@@ -68,32 +68,32 @@ export function Total() {
     }
 
     return (
-        <div className="grid grid-cols-1 @xl/home:grid-cols-2 @5xl/home:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 @xl/home:grid-cols-2 @3xl/home:grid-cols-4 gap-4">
             {cards.map((card) => (
                 <section
                     key={card.title}
-                    className="rounded-3xl bg-card border-border border p-4 @5xl/home:p-5 text-card-foreground flex flex-row items-center gap-3 @5xl/home:gap-4"
+                    className="rounded-3xl bg-card border-border border p-5 text-card-foreground flex flex-row items-center gap-4"
                 >
-                    <div className="flex flex-col items-center justify-center gap-3 border-r border-border/50 pr-3 @5xl/home:pr-4 py-1 self-stretch">
-                        <card.headerIcon className="w-4 h-4 shrink-0" />
+                    <div className="flex flex-col items-center justify-center gap-3 border-r border-border/50 pr-4 py-1 self-stretch">
+                        <card.headerIcon className="w-4 h-4" />
                         <h3 className="font-medium text-sm [writing-mode:vertical-lr]">{card.title}</h3>
                     </div>
 
-                    <div className="flex flex-col gap-3.5 flex-1 min-w-0">
+                    <div className="flex flex-col gap-4 flex-1 min-w-0">
                         {card.items.map((item) => (
-                            <div key={item.label} className="flex items-center gap-2.5 min-w-0">
-                                <div className={`w-9 h-9 @5xl/home:w-10 @5xl/home:h-10 rounded-xl flex items-center justify-center shrink-0 text-primary ${item.bgColor}`}>
-                                    <item.icon className="w-4 h-4 @5xl/home:w-5 @5xl/home:h-5" />
+                            <div key={item.label} className="flex items-center gap-3">
+                                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-primary ${item.bgColor}`}>
+                                    <item.icon className="w-5 h-5" />
                                 </div>
-                                <div className="flex flex-col min-w-0 flex-1">
-                                    <span className="truncate text-xs text-muted-foreground">{item.label}</span>
-                                    <div className="flex flex-wrap items-baseline gap-x-1">
-                                        <span className="text-lg font-medium tabular-nums @5xl/home:text-xl">
+                                <div className="flex flex-col min-w-0">
+                                    <span className="text-xs text-muted-foreground">{item.label}</span>
+                                    <div className="flex items-baseline gap-1">
+                                        <span className="text-xl">
                                             <AnimatedNumber value={item.metric?.formatted.value} />
                                         </span>
                                         {/* 计数在千位以下 unit 为空串, 空 span 仍是 flex 项, 会多出 gap-1 的间距。 */}
                                         {item.metric?.formatted.unit && (
-                                            <span className="text-xs text-muted-foreground @5xl/home:text-sm">{item.metric.formatted.unit}</span>
+                                            <span className="text-sm text-muted-foreground">{item.metric.formatted.unit}</span>
                                         )}
                                     </div>
                                 </div>
