@@ -5,13 +5,14 @@ import { ApiError } from '@/api/client';
 import { cn } from '@/lib/utils';
 import { type GroupMatchRule, type GroupSource, useGroupSources } from '@/api/group';
 import { IconButton } from '@/components/common/IconButton';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { MemberInfo, NodeInfo, type SelectedMember } from './ItemList';
+import { MemberInfo, NodeInfo, ProtocolTags, type SelectedMember } from './ItemList';
 import { aggregateMembers, blankRule, missingScope, type MemberNode } from './utils';
 
 function MatchPanel({ title, action, children }: { title: ReactNode; action: ReactNode; children: ReactNode }) {
@@ -247,13 +248,48 @@ function PreviewNode({ node, previousIds, removed = false }: { node: MemberNode;
                     {t('keyCount', { count: node.members.length })}<ChevronRight className={cn('size-3 transition-transform', expanded && 'rotate-90')} />
                 </Button>}
             </div>
-            {!single && expanded && <div className="max-h-56 space-y-1 overflow-y-auto border-t border-border/40 px-3 py-1.5">
-                {node.members.map((member) => <div key={member.id} className="flex items-center gap-2 text-xs">
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={member.key_name}>{member.key_name}</span>
-                    {removed ? <span className="shrink-0 text-destructive-text">{t('removed')}</span>
-                        : !previousIds.has(member.id) && <span className="shrink-0 text-green-600 dark:text-green-400">{t('added')}</span>}
-                </div>)}
-            </div>}
+            {!single && expanded && (
+                <div className="border-t border-border/40 px-2 pb-2 pt-1.5">
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                        {node.members.map((member, memberIndex) => {
+                            const isAdded = !removed && !previousIds.has(member.id);
+                            return (
+                                <div
+                                    key={member.id}
+                                    className={cn(
+                                        'flex items-center gap-1.5 rounded-lg border px-1.5 py-1 text-xs transition-colors',
+                                        removed
+                                            ? 'border-destructive/25 bg-destructive/5'
+                                            : isAdded
+                                                ? 'border-green-500/30 bg-green-500/5'
+                                                : 'border-transparent hover:bg-muted/40',
+                                    )}
+                                >
+                                    <span className="w-4 shrink-0 text-center font-mono text-[10px] tabular-nums text-muted-foreground">
+                                        {memberIndex + 1}
+                                    </span>
+                                    <span className={cn('min-w-0 flex-1 truncate', removed && 'text-muted-foreground line-through')} title={member.key_name}>
+                                        {member.key_name}
+                                    </span>
+                                    {removed ? (
+                                        <Badge variant="outline" className="h-4 shrink-0 rounded border-destructive/30 bg-destructive/10 px-1 py-0 text-[9px] font-medium text-destructive-text">
+                                            {t('removed')}
+                                        </Badge>
+                                    ) : isAdded && (
+                                        <Badge variant="outline" className="h-4 shrink-0 rounded border-green-500/30 bg-green-500/10 px-1 py-0 text-[9px] font-medium text-green-600 dark:text-green-400">
+                                            {t('added')}
+                                        </Badge>
+                                    )}
+                                    <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">
+                                        {t(member.automatic ? 'automatic' : 'picked')}
+                                    </Badge>
+                                    <ProtocolTags protocols={member.protocols} />
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

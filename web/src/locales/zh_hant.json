@@ -393,7 +393,8 @@
         "form": {
             "name": "分組名稱",
             "autoMatch": "自動比對",
-            "automatic": "自動",
+            "automatic": "規則",
+            "picked": "自選",
             "matchRegex": "模型名稱正規表示式",
             "matchRules": "比對規則",
             "matchHelp": "查看比對說明",

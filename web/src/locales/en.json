@@ -393,7 +393,8 @@
         "form": {
             "name": "Group Name",
             "autoMatch": "Auto-match",
-            "automatic": "Auto",
+            "automatic": "Rule",
+            "picked": "Picked",
             "matchRegex": "Model name regex",
             "matchRules": "Matching rules",
             "matchHelp": "How matching works",

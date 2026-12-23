@@ -31,7 +31,7 @@ export interface SelectedMember {
     item_id?: number;
 }
 
-export function MemberInfo({ member, automaticLabel }: { member: SelectedMember; automaticLabel?: 'automatic' | 'manual' | 'mixed' }) {
+export function MemberInfo({ member, automaticLabel }: { member: SelectedMember; automaticLabel?: 'automatic' | 'picked' | 'mixed' }) {
     const t = useTranslations('group.form');
     const { Icon, className: iconClassName } = getModelIcon(member.name);
     const source = member.key_name ? member.channel_name + ' · ' + member.key_name : member.channel_name;
@@ -46,7 +46,7 @@ export function MemberInfo({ member, automaticLabel }: { member: SelectedMember;
                     <TooltipContent side="top" sideOffset={10}>{member.name}</TooltipContent>
                 </Tooltip>
                 <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground leading-tight">
-                    <span className={cn('shrink-0', member.automatic && 'text-primary')}>{t(automaticLabel ?? (member.automatic ? 'automatic' : 'manual'))}</span>
+                    <span className={cn('shrink-0', member.automatic && 'text-primary')}>{t(automaticLabel ?? (member.automatic ? 'automatic' : 'picked'))}</span>
                     <span className="truncate" title={source}>{source}</span>
                 </span>
             </div>
@@ -55,8 +55,9 @@ export function MemberInfo({ member, automaticLabel }: { member: SelectedMember;
 }
 
 export function NodeInfo({ node }: { node: MemberNode }) {
+    const automaticLabel = node.automatic === 'all' ? 'automatic' : node.automatic === 'mixed' ? 'mixed' : 'picked';
     return <MemberInfo member={{ ...node.members[0], key_name: '', automatic: node.automatic === 'all' }}
-        automaticLabel={node.automatic === 'all' ? 'automatic' : node.automatic} />;
+        automaticLabel={automaticLabel} />;
 }
 
 export function ProtocolTags({ protocols }: { protocols: number }) {
@@ -221,50 +222,46 @@ function MemberItem({ node, nodes, index, onReorder, onRemove, onRemoveNode, onR
                             const statusDot = !runtime ? 'bg-muted-foreground/25' : runtime.status === 'invalid' ? 'bg-destructive'
                                 : runtime.status === 'cooling' ? 'bg-orange-500' : runtime.status === 'disabled' ? 'bg-muted-foreground/40' : 'bg-green-500';
                             return (
-                                <div key={current.id} className={cn('flex flex-col gap-1 rounded-lg border px-1.5 py-1.5 transition-colors',
+                                <div key={current.id} className={cn('flex items-center gap-1.5 rounded-lg border px-1.5 py-1 transition-colors',
                                     isNext ? 'border-primary/30 bg-primary/5' : isCurrent ? 'border-border/50 bg-muted/30' : 'border-transparent hover:bg-muted/40')}>
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                        <span className={cn('w-4 shrink-0 text-center font-mono text-[10px] tabular-nums',
-                                            isNext ? 'font-semibold text-primary' : 'text-muted-foreground')}>{memberIndex + 1}</span>
-                                        {runtimeGroup && (
-                                            <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', statusDot)} />
-                                        )}
-                                        <span className="min-w-0 flex-1 truncate text-xs" title={current.key_name}>{current.key_name}</span>
-                                        <div className="flex shrink-0 items-center gap-0.5">
-                                            {keyStrategy === 'priority' && <>
-                                                <IconButton aria-label={t('form.moveUp')} disabled={memberIndex === 0} className="size-6 shrink-0"
-                                                    onClick={() => moveKey(memberIndex, memberIndex - 1)}><ArrowUp className="size-3" /></IconButton>
-                                                <IconButton aria-label={t('form.moveDown')} disabled={memberIndex === node.members.length - 1} className="size-6 shrink-0"
-                                                    onClick={() => moveKey(memberIndex, memberIndex + 1)}><ArrowDown className="size-3" /></IconButton>
-                                            </>}
-                                            <IconButton className="size-6 shrink-0 hover:text-destructive-text" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
-                                                onClick={() => onRemove(current.id)}><X className="size-3" /></IconButton>
-                                        </div>
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-1 pl-5">
-                                        {runtime && runtime.status !== 'ok' && (
-                                            <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                    <span
-                                                        tabIndex={0}
-                                                        className={cn('shrink-0 cursor-help text-[10px]', runtime.status === 'invalid' ? 'text-destructive-text'
-                                                            : runtime.status === 'cooling' ? 'text-orange-600 dark:text-orange-400' : 'text-muted-foreground')}
-                                                    >
-                                                        {statusLabel}
-                                                    </span>
-                                                </TooltipTrigger>
-                                                <TooltipContent className="max-w-64 break-words">{runtime.reason || statusLabel}</TooltipContent>
-                                            </Tooltip>
-                                        )}
-                                        {(isCurrent || isNext) && (
-                                            <Badge variant="outline" className={cn('h-4 shrink-0 gap-0.5 rounded px-1 py-0 text-[9px] font-medium',
-                                                isNext ? 'border-primary/30 bg-primary/10 text-primary' : 'border-border/60 text-muted-foreground')}>
-                                                {isNext && <ArrowRight className="size-2.5" />}
-                                                {isCurrent && isNext ? t('form.currentAndNextKey') : isCurrent ? t('form.currentKey') : t('form.nextKey')}
-                                            </Badge>
-                                        )}
-                                        <Badge variant="secondary" className="px-1 py-0 text-[10px]">{t(current.automatic ? 'form.automatic' : 'form.manual')}</Badge>
-                                        <ProtocolTags protocols={current.protocols} />
+                                    <span className={cn('w-4 shrink-0 text-center font-mono text-[10px] tabular-nums',
+                                        isNext ? 'font-semibold text-primary' : 'text-muted-foreground')}>{memberIndex + 1}</span>
+                                    {runtimeGroup && (
+                                        <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', statusDot)} />
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate text-xs" title={current.key_name}>{current.key_name}</span>
+                                    {runtime && runtime.status !== 'ok' && (
+                                        <Tooltip>
+                                            <TooltipTrigger asChild>
+                                                <span
+                                                    tabIndex={0}
+                                                    className={cn('shrink-0 cursor-help text-[10px]', runtime.status === 'invalid' ? 'text-destructive-text'
+                                                        : runtime.status === 'cooling' ? 'text-orange-600 dark:text-orange-400' : 'text-muted-foreground')}
+                                                >
+                                                    {statusLabel}
+                                                </span>
+                                            </TooltipTrigger>
+                                            <TooltipContent className="max-w-64 break-words">{runtime.reason || statusLabel}</TooltipContent>
+                                        </Tooltip>
+                                    )}
+                                    {(isCurrent || isNext) && (
+                                        <Badge variant="outline" className={cn('h-4 shrink-0 gap-0.5 rounded px-1 py-0 text-[9px] font-medium',
+                                            isNext ? 'border-primary/30 bg-primary/10 text-primary' : 'border-border/60 text-muted-foreground')}>
+                                            {isNext && <ArrowRight className="size-2.5" />}
+                                            {isCurrent && isNext ? t('form.currentAndNextKey') : isCurrent ? t('form.currentKey') : t('form.nextKey')}
+                                        </Badge>
+                                    )}
+                                    <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">{t(current.automatic ? 'form.automatic' : 'form.picked')}</Badge>
+                                    <ProtocolTags protocols={current.protocols} />
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                        {keyStrategy === 'priority' && <>
+                                            <IconButton aria-label={t('form.moveUp')} disabled={memberIndex === 0} className="size-5 shrink-0"
+                                                onClick={() => moveKey(memberIndex, memberIndex - 1)}><ArrowUp className="size-3" /></IconButton>
+                                            <IconButton aria-label={t('form.moveDown')} disabled={memberIndex === node.members.length - 1} className="size-5 shrink-0"
+                                                onClick={() => moveKey(memberIndex, memberIndex + 1)}><ArrowDown className="size-3" /></IconButton>
+                                        </>}
+                                        <IconButton className="size-5 shrink-0 hover:text-destructive-text" aria-label={t('form.removeMember', { model: current.name, channel: current.channel_name, key: current.key_name })}
+                                            onClick={() => onRemove(current.id)}><X className="size-3" /></IconButton>
                                     </div>
                                 </div>
                             );

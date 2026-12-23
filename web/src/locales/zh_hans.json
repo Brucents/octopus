@@ -393,7 +393,8 @@
         "form": {
             "name": "分组名称",
             "autoMatch": "自动匹配",
-            "automatic": "自动",
+            "automatic": "规则",
+            "picked": "自选",
             "matchRegex": "模型名正则",
             "matchRules": "匹配规则",
             "matchHelp": "查看匹配说明",

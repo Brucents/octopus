@@ -4,6 +4,7 @@ import { useTranslations } from 'use-intl';
 import * as AccordionPrimitive from '@radix-ui/react-accordion';
 import { useChannelGrantList } from '@/api/channel';
 import { type GroupCreateRequest, type GroupKeyStrategy, type GroupMatchRule, type GroupMode, type GroupRelayConfig, useGroupGrantMatches } from '@/api/group';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
@@ -88,16 +89,21 @@ function FieldHelp({ text }: { text: string }) {
     );
 }
 
-function ModelPickerNode({ node, selectedKeys, onAdd, searchKeyword = '' }: {
-    node: MemberNode; selectedKeys: Set<string>; onAdd: (members: SelectedMember[]) => void; searchKeyword?: string;
+function ModelPickerNode({ node, selectedById, removingIds, onAdd, onRemove, searchKeyword = '' }: {
+    node: MemberNode;
+    selectedById: Map<string, SelectedMember>;
+    removingIds: Set<string>;
+    onAdd: (members: SelectedMember[]) => void;
+    onRemove: (id: string) => void;
+    searchKeyword?: string;
 }) {
     const t = useTranslations('group');
     const [expanded, setExpanded] = useState(false);
     const [collapsedForSearch, setCollapsedForSearch] = useState<string | null>(null);
     const [search, setSearch] = useState('');
     const { Icon, className } = getModelIcon(node.model_name);
-    const selected = node.members.filter((member) => selectedKeys.has(member.id)).length;
-    const remaining = node.members.filter((member) => !selectedKeys.has(member.id));
+    const selected = node.members.filter((member) => selectedById.has(member.id)).length;
+    const remaining = node.members.filter((member) => !selectedById.has(member.id));
     const keyMatchedByOuterSearch = Boolean(
         searchKeyword
         && node.members.some((member) => member.key_name.toLowerCase().includes(searchKeyword))
@@ -115,41 +121,91 @@ function ModelPickerNode({ node, selectedKeys, onAdd, searchKeyword = '' }: {
         }
     };
     const keyword = search.trim().toLowerCase() || (keyMatchedByOuterSearch ? searchKeyword : '');
+    const visibleMembers = node.members
+        .map((member, memberIndex) => ({ member, memberIndex }))
+        .filter(({ member }) => [member.channel_name, member.name, member.key_name].some((value) => value.toLowerCase().includes(keyword)));
     return (
-        <div className="rounded-lg border border-border/50 bg-background">
-            <div className="flex items-center gap-2 px-2.5 py-2">
-                <Icon aria-hidden="true" className={cn('shrink-0', className)} width={16} height={16} />
-                <span className="min-w-0 flex-1 truncate text-sm font-medium" title={node.model_name}>{node.model_name}</span>
-                <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">{selected}/{node.members.length}</span>
-                <Button type="button" variant="ghost" size="xs" className="h-6 gap-0.5 px-1.5 text-[10px]"
+        <div className="overflow-hidden rounded-lg bg-background">
+            <div className="flex items-center gap-1.5 px-2.5 py-2">
+                <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={handleToggleExpand}
+                    className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                    <Icon aria-hidden="true" className={cn('shrink-0', className)} width={16} height={16} />
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium" title={node.model_name}>{node.model_name}</span>
+                    <span className={cn('shrink-0 text-[10px] tabular-nums', selected > 0 ? 'font-medium text-primary' : 'text-muted-foreground')}>
+                        {selected}/{node.members.length}
+                    </span>
+                </button>
+                <Button type="button" variant="ghost" size="xs" className="h-6 shrink-0 gap-0.5 px-1.5 text-[10px]"
                     aria-label={t('form.addAllModel', { model: node.model_name })} disabled={!remaining.length}
                     onClick={() => onAdd(remaining)}>
                     {remaining.length ? <><Plus className="size-3" />{t('form.allKeys')}</> : <Check className="size-3 text-primary" />}
                 </Button>
-                <Button type="button" variant="ghost" size="xs" className="size-6 p-0"
+                <Button type="button" variant="ghost" size="xs" className="size-6 shrink-0 p-0"
                     aria-label={t('form.expandKeys')} aria-expanded={isExpanded} onClick={handleToggleExpand}>
                     <ChevronDownIcon className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')} />
                 </Button>
             </div>
-            {isExpanded && <div className="border-t border-border/50">
-                {node.members.length > 6 && <div className="p-1.5"><Input value={search} onChange={(event) => setSearch(event.target.value)}
-                    aria-label={t('pool.searchKeys')} placeholder={t('pool.searchKeys')} className="h-6 rounded-lg text-xs" /></div>}
-                {node.members.filter((member) => [member.channel_name, member.name, member.key_name].some((value) => value.toLowerCase().includes(keyword))).map((member) => {
-                    const isSelected = selectedKeys.has(member.id);
-                    return <button key={member.id} type="button" disabled={isSelected} onClick={() => onAdd([member])}
-                        className={cn('flex w-full items-center gap-2 px-2.5 py-1.5 pl-8 text-left transition-colors', isSelected ? 'opacity-60 cursor-not-allowed' : 'hover:bg-muted')}>
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={member.key_name}>{member.key_name}</span>
-                        <ProtocolTags protocols={member.protocols} />
-                        {isSelected ? <Check className="size-4 shrink-0 text-primary" /> : <Plus className="size-4 shrink-0 text-muted-foreground" />}
-                    </button>;
-                })}
-            </div>}
+            {isExpanded && (
+                <div className="border-t border-border/40 px-2 pb-2 pt-1.5">
+                    {node.members.length > 6 && (
+                        <Input value={search} onChange={(event) => setSearch(event.target.value)}
+                            aria-label={t('pool.searchKeys')} placeholder={t('pool.searchKeys')}
+                            className="mb-1.5 h-6 rounded-lg text-xs" />
+                    )}
+                    {visibleMembers.length === 0 ? (
+                        <p className="py-2 text-center text-xs text-muted-foreground">{t('pool.empty')}</p>
+                    ) : (
+                        <div className="max-h-56 space-y-1 overflow-y-auto">
+                            {visibleMembers.map(({ member, memberIndex }) => {
+                                const selectedMember = selectedById.get(member.id);
+                                const isSelected = selectedMember !== undefined;
+                                const isRemoving = removingIds.has(member.id);
+                                return (
+                                    <button
+                                        key={member.id}
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={isSelected}
+                                        disabled={isRemoving}
+                                        onClick={() => (isSelected ? onRemove(member.id) : onAdd([member]))}
+                                        className="flex w-full min-w-0 items-center gap-1.5 rounded-lg border border-transparent px-1.5 py-1 text-left text-xs transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                                    >
+                                        <span className="w-4 shrink-0 text-center font-mono text-[10px] tabular-nums text-muted-foreground">
+                                            {memberIndex + 1}
+                                        </span>
+                                        <span className={cn('min-w-0 flex-1 truncate', isSelected ? 'text-foreground' : 'text-muted-foreground')} title={member.key_name}>
+                                            {member.key_name}
+                                        </span>
+                                        {selectedMember && (
+                                            <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">
+                                                {t(selectedMember.automatic ? 'form.automatic' : 'form.picked')}
+                                            </Badge>
+                                        )}
+                                        <ProtocolTags protocols={member.protocols} />
+                                        <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center">
+                                            {isSelected ? <Check className="size-3 text-primary" /> : <Plus className="size-3 text-muted-foreground" />}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            )}
         </div>
     );
 }
 
-function ModelPickerSection({ grantMembers, selectedKeys, onAdd }: {
-    grantMembers: SelectedMember[]; selectedKeys: Set<string>; onAdd: (members: SelectedMember[]) => void;
+function ModelPickerSection({ grantMembers, selectedById, removingIds, onAdd, onRemove }: {
+    grantMembers: SelectedMember[];
+    selectedById: Map<string, SelectedMember>;
+    removingIds: Set<string>;
+    onAdd: (members: SelectedMember[]) => void;
+    onRemove: (id: string) => void;
 }) {
     const t = useTranslations('group');
     const tCommon = useTranslations('common');
@@ -202,7 +258,7 @@ function ModelPickerSection({ grantMembers, selectedKeys, onAdd }: {
                     >
                         {filteredChannels.map((channel) => {
                             const grants = channel.nodes.flatMap((node) => node.members);
-                            const selectedCount = grants.filter((member) => selectedKeys.has(member.id)).length;
+                            const selectedCount = grants.filter((member) => selectedById.has(member.id)).length;
                             return <AccordionItem key={channel.id} value={'channel-' + channel.id}>
                                 <AccordionPrimitive.Header className="rounded-lg bg-muted sticky top-0 z-10 flex px-2 overflow-hidden">
                                     <AccordionPrimitive.Trigger className="flex flex-1 min-w-0 items-center gap-4 py-4 text-left text-sm transition-all outline-none focus-visible:ring-[3px] [&[data-state=open]>svg]:rotate-180">
@@ -216,8 +272,10 @@ function ModelPickerSection({ grantMembers, selectedKeys, onAdd }: {
                                         <ModelPickerNode
                                             key={node.key}
                                             node={node}
-                                            selectedKeys={selectedKeys}
+                                            selectedById={selectedById}
+                                            removingIds={removingIds}
                                             onAdd={onAdd}
+                                            onRemove={onRemove}
                                             searchKeyword={normalizedSearch}
                                         />
                                     ))}
@@ -390,7 +448,7 @@ export function GroupEditor({
     const selectedMembers = previewReady
         ? previewMembers(baseMembers, grants.isSuccess ? grantsById : undefined, matchedIds, excludedIds)
         : baseMembers;
-    const selectedKeys = new Set(selectedMembers.map((member) => member.id));
+    const selectedById = new Map(selectedMembers.map((member) => [member.id, member]));
 
     const handleAddMembers = (members: SelectedMember[]) => {
         setEditedMembers(insertMembers(selectedMembers, members));
@@ -509,8 +567,10 @@ export function GroupEditor({
                             <div inert={!previewReady} className="grid min-h-0 grid-cols-1 gap-3 md:h-full md:grid-cols-2 md:grid-rows-1 md:gap-4 [&>*]:min-h-44 md:[&>*]:min-h-0 inert:opacity-60">
                                 <ModelPickerSection
                                     grantMembers={grantMembers}
-                                    selectedKeys={selectedKeys}
+                                    selectedById={selectedById}
+                                    removingIds={removingIds}
                                     onAdd={handleAddMembers}
+                                    onRemove={handleRemoveMember}
                                 />
                                 <SortSection
                                     members={selectedMembers}
