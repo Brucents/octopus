@@ -402,12 +402,12 @@ function parsePayloadContent(content: string | object | undefined): ParsedJsonPa
     }
 }
 
-// JsonContent 渲染请求或响应正文, 能解析为 JSON 时使用折叠视图, 否则按折叠 base64 后的纯文本展示。
+// JsonContent 渲染请求或响应正文, 能解析为 JSON 时默认全展开展示（沿用原有视图，并支持按需折叠深层节点）, 否则按折叠 base64 后的纯文本展示。
 function JsonContent({
     content,
     parsed: externalParsed,
     fallbackText,
-    expanded = false,
+    expanded = true,
     viewKey = 0,
 }: {
     content?: string | object;
@@ -456,7 +456,7 @@ function JsonContent({
                     backgroundColor: 'transparent',
                 }}
                 displayDataTypes={false}
-                displayObjectSize
+                displayObjectSize={false}
                 collapsed={expanded ? false : 2}
             />
         </div>
@@ -477,9 +477,9 @@ function LogDetail({ log, now }: { log: RelayLogOverview; now: number }) {
     );
     const [detailReady, setDetailReady] = useState(false);
     const [switchingItemId, setSwitchingItemId] = useState<number | null>(null);
-    const [requestExpanded, setRequestExpanded] = useState(false);
+    const [requestExpanded, setRequestExpanded] = useState(true);
     const [requestViewKey, setRequestViewKey] = useState(0);
-    const [responseExpanded, setResponseExpanded] = useState(false);
+    const [responseExpanded, setResponseExpanded] = useState(true);
     const [responseViewKey, setResponseViewKey] = useState(0);
 
     const requestBody = useLogRequestBody(log.request_id, detailReady && leftTab === 'request');
